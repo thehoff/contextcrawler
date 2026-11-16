@@ -17,14 +17,14 @@
 //!
 //! Subprocess-free internal HTTP via `ureq` (already a ContextCrawler dep).
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration as StdDuration, Instant};
@@ -248,6 +248,260 @@ static CONFIG_CACHE: OnceLock<Config> = OnceLock::new();
 /// Returns the supply-chain config, reading disk at most once per process.
 fn load_config() -> &'static Config {
     CONFIG_CACHE.get_or_init(read_config_from_disk)
+}
+
+/// Strict configuration shape used by the dashboard write API. Kept separate
+/// from the gate's permissive legacy reader so a dashboard save never
+/// silently drops unknown fields or writes a shape the gate cannot consume.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DashboardConfig {
+    pub(crate) supply_chain: DashboardGlobalConfig,
+    #[serde(default = "DashboardEcosystemConfig::npm")]
+    pub(crate) npm: DashboardEcosystemConfig,
+    #[serde(default = "DashboardEcosystemConfig::pypi")]
+    pub(crate) pypi: DashboardEcosystemConfig,
+    pub(crate) overrides: DashboardOverrides,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DashboardGlobalConfig {
+    pub(crate) enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DashboardEcosystemConfig {
+    pub(crate) cooldown_days: u32,
+    pub(crate) block_severity: String,
+    pub(crate) allow_editable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DashboardOverrides {
+    pub(crate) always_allow: Vec<String>,
+    pub(crate) always_deny: Vec<String>,
+}
+
+impl DashboardConfig {
+    pub(crate) fn defaults() -> Self {
+        Self {
+            supply_chain: DashboardGlobalConfig::default(),
+            npm: DashboardEcosystemConfig::npm(),
+            pypi: DashboardEcosystemConfig::pypi(),
+            overrides: DashboardOverrides::default(),
+        }
+    }
+
+    pub(crate) fn validate(&mut self) -> Result<()> {
+        for (name, ecosystem) in [("npm", &mut self.npm), ("pypi", &mut self.pypi)] {
+            if ecosystem.cooldown_days > 3650 {
+                anyhow::bail!("{name} cooldown_days must be between 0 and 3650");
+            }
+            let severity = ecosystem.block_severity.to_ascii_uppercase();
+            if !matches!(severity.as_str(), "LOW" | "MEDIUM" | "HIGH" | "CRITICAL") {
+                anyhow::bail!("{name} block_severity must be LOW, MEDIUM, HIGH, or CRITICAL");
+            }
+            ecosystem.block_severity = severity;
+        }
+        for patterns in [&self.overrides.always_allow, &self.overrides.always_deny] {
+            if patterns.len() > 1000 {
+                anyhow::bail!("override lists may contain at most 1000 patterns");
+            }
+            let mut seen = std::collections::HashSet::new();
+            for pattern in patterns {
+                if !valid_override_pattern(pattern) {
+                    anyhow::bail!("invalid override glob pattern");
+                }
+                if !seen.insert(pattern) {
+                    anyhow::bail!("duplicate override pattern");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for DashboardConfig {
+    fn default() -> Self {
+        Self::defaults()
+    }
+}
+
+impl DashboardEcosystemConfig {
+    fn npm() -> Self {
+        Self {
+            cooldown_days: 3,
+            block_severity: "HIGH".into(),
+            allow_editable: false,
+        }
+    }
+
+    fn pypi() -> Self {
+        Self {
+            cooldown_days: 3,
+            block_severity: "HIGH".into(),
+            allow_editable: true,
+        }
+    }
+}
+
+impl Default for DashboardEcosystemConfig {
+    fn default() -> Self {
+        Self::npm()
+    }
+}
+
+pub(crate) fn dashboard_config() -> Result<(DashboardConfig, String, String)> {
+    let candidates = config_candidates();
+    let path = candidates
+        .iter()
+        .find(|candidate| candidate.exists())
+        .cloned()
+        .or_else(|| candidates.first().cloned())
+        .ok_or_else(|| anyhow::anyhow!("could not resolve supply-chain config path"))?;
+
+    let raw = match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                anyhow::bail!("supply-chain config is not a regular file");
+            }
+            read_dashboard_config(&path)?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            toml::to_string_pretty(&DashboardConfig::defaults())?
+        }
+        Err(error) => return Err(error).context("Failed to inspect supply-chain config"),
+    };
+    let mut config = toml::from_str::<DashboardConfig>(&raw)
+        .context("Supply-chain config is invalid or contains unsupported fields")?;
+    config
+        .validate()
+        .context("Supply-chain config validation failed")?;
+    let revision = dashboard_config_revision(&raw);
+    Ok((config, raw, revision))
+}
+
+fn read_dashboard_config(path: &std::path::Path) -> Result<String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options
+        .open(path)
+        .context("Failed to open supply-chain config")?;
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("supply-chain config is not a regular file");
+    }
+    if file.metadata()?.len() > 65_536 {
+        anyhow::bail!("supply-chain config exceeds the 65536-byte limit");
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .context("Failed to read supply-chain config")?;
+    Ok(raw)
+}
+
+pub(crate) fn write_dashboard_config(
+    mut config: DashboardConfig,
+    expected_revision: &str,
+) -> Result<(String, String, String)> {
+    config
+        .validate()
+        .context("Supply-chain config validation failed")?;
+    let (_, _, current_revision) = dashboard_config()?;
+    if current_revision != expected_revision {
+        anyhow::bail!(
+            "client-conflict: supply-chain config changed since it was loaded; refresh and review again"
+        );
+    }
+    let raw = toml::to_string_pretty(&config).context("Failed to serialise supply-chain config")?;
+    let candidates = config_candidates();
+    let path = candidates
+        .iter()
+        .find(|candidate| candidate.exists())
+        .cloned()
+        .or_else(|| candidates.first().cloned())
+        .ok_or_else(|| anyhow::anyhow!("could not resolve supply-chain config path"))?;
+    write_config_atomically(&path, raw.as_bytes())?;
+    let revision = dashboard_config_revision(&raw);
+    Ok((raw, revision, path.display().to_string()))
+}
+
+fn dashboard_config_revision(raw: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+pub(crate) fn valid_override_pattern(pattern: &str) -> bool {
+    if pattern.is_empty() || pattern.len() > 256 || pattern.trim() != pattern {
+        return false;
+    }
+    let wildcard_ok =
+        !pattern.contains('*') || pattern.ends_with("/*") && pattern.matches('*').count() == 1;
+    wildcard_ok
+        && !pattern.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || !(c.is_ascii_alphanumeric()
+                    || matches!(c, '@' | '/' | '.' | '_' | '-' | '+' | '*'))
+        })
+        && !pattern.starts_with('/')
+        && !pattern.ends_with('/')
+        && !pattern.contains("//")
+}
+
+fn write_config_atomically(path: &std::path::Path, contents: &[u8]) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("supply-chain config path has no parent"))?;
+    fs::create_dir_all(parent).context("Failed to create supply-chain config directory")?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("supply-chain.toml");
+    let temp_path = parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let result = (|| -> Result<()> {
+        let mut file = options
+            .open(&temp_path)
+            .context("Failed to create config temp file")?;
+        file.write_all(contents)
+            .context("Failed to write config temp file")?;
+        file.sync_all().context("Failed to sync config temp file")?;
+        fs::rename(&temp_path, path).context("Failed to atomically replace supply-chain config")?;
+        if let Ok(dir) = fs::File::open(parent) {
+            dir.sync_all()
+                .context("Failed to sync supply-chain config directory")?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -3412,14 +3666,18 @@ fn matches_override(pkg: &str, patterns: &[String]) -> bool {
     false
 }
 
+pub(crate) fn matches_override_pattern(pkg: &str, patterns: &[String]) -> bool {
+    matches_override(pkg, patterns)
+}
+
 /// Whether a verdict is worth persisting to the supply-chain event log.
 ///
 /// `Verdict::Skip` means "gate disabled or no install command found" — it fires
 /// for *every* ordinary shell command (grep/git/ls/...), so logging it is pure
 /// noise that grows the log unbounded with zero analytic value (issue #190).
 /// Real gate decisions (`Allow`/`Block`/`Ask`/`Unavailable`) are always kept.
-pub(crate) fn should_log(verdict: &Verdict) -> bool {
-    !matches!(verdict, Verdict::Skip)
+pub(crate) fn should_log(verdict: &Verdict, contains_install: bool) -> bool {
+    !matches!(verdict, Verdict::Skip) || contains_install
 }
 
 fn sanitise_finding(finding: &Finding) -> Finding {
@@ -3490,34 +3748,140 @@ fn append_private_audit_record(path: &std::path::Path, record: &str) -> std::io:
     writeln!(file, "{}", record)
 }
 
-/// Append a gate event to the local log for `contextcrawler security --supply-chain-log`.
-pub fn log_event(cmd: &str, verdict: &Verdict) {
-    // Suppress the no-install `Skip` firehose (#190) before any I/O.
-    if !should_log(verdict) {
-        return;
-    }
-    let Some(data_dir) = dirs::data_local_dir() else {
-        return;
-    };
-    let dir = data_dir.join("contextcrawler");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).is_err() {
-            return;
-        }
-    }
-    let path = dir.join("supply_chain.jsonl");
-    let kind = match verdict {
+fn verdict_name(verdict: &Verdict) -> &'static str {
+    match verdict {
         Verdict::Skip => "skip",
         Verdict::Allow => "allow",
         Verdict::Block(_) => "block",
         Verdict::Ask(_) => "ask",
         Verdict::Unavailable(_) => "unavailable",
+    }
+}
+
+fn finding_ids_for_package(findings: &Value, package: &str) -> String {
+    let ids = findings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|finding| finding.get("package").and_then(Value::as_str) == Some(package))
+        .filter_map(|finding| {
+            let reason = finding.get("reason")?;
+            if reason.get("kind").and_then(Value::as_str) != Some("KnownVulnerability") {
+                return None;
+            }
+            reason.get("id").and_then(Value::as_str)
+        })
+        .filter(|id| {
+            (id.starts_with("GHSA-") || id.starts_with("PYSEC-"))
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>();
+    ids.into_iter().collect::<Vec<_>>().join(",")
+}
+
+fn build_install_attempt_records(
+    cmd: &str,
+    installs: &[ParsedInstall],
+    ts: &str,
+    project_path: &str,
+    verdict: &str,
+    findings: &Value,
+) -> Vec<crate::core::tracking::InstallAttemptRecord> {
+    let safe_command = crate::core::secret_redact::redact(cmd).into_owned();
+    let mut records = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for install in installs {
+        if install.packages.is_empty() {
+            if install.unvettable.is_some() || install.has_editable {
+                let package = "<unresolved install>".to_string();
+                if seen.insert((install.ecosystem.as_str(), package.clone(), None)) {
+                    records.push(crate::core::tracking::InstallAttemptRecord {
+                        ts: ts.to_string(),
+                        project_path: project_path.to_string(),
+                        ecosystem: install.ecosystem.as_str().to_string(),
+                        package,
+                        version_spec: None,
+                        resolved_version: None,
+                        verdict: verdict.to_string(),
+                        finding_ids: String::new(),
+                        raw_command: safe_command.clone(),
+                    });
+                }
+            }
+            continue;
+        }
+
+        for (package, version_spec) in &install.packages {
+            let safe_package = crate::core::secret_redact::redact(package).into_owned();
+            let safe_version = version_spec
+                .as_deref()
+                .map(crate::core::secret_redact::redact)
+                .map(|value| value.into_owned());
+            if !seen.insert((
+                install.ecosystem.as_str(),
+                safe_package.clone(),
+                safe_version.clone(),
+            )) {
+                continue;
+            }
+            records.push(crate::core::tracking::InstallAttemptRecord {
+                ts: ts.to_string(),
+                project_path: project_path.to_string(),
+                ecosystem: install.ecosystem.as_str().to_string(),
+                package: safe_package.clone(),
+                version_spec: safe_version,
+                resolved_version: None,
+                verdict: verdict.to_string(),
+                finding_ids: finding_ids_for_package(findings, package),
+                raw_command: safe_command.clone(),
+            });
+        }
+    }
+    records
+}
+
+pub(crate) fn install_attempt_records_from_log(
+    record: &Value,
+) -> Vec<crate::core::tracking::InstallAttemptRecord> {
+    let Some(cmd) = record.get("cmd").and_then(Value::as_str) else {
+        return Vec::new();
     };
+    let Some(verdict) = record.get("verdict").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    if !matches!(verdict, "allow" | "block" | "skip" | "ask" | "unavailable") {
+        return Vec::new();
+    }
+    let Some(ts) = record.get("ts").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let ts = chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|timestamp| timestamp.to_rfc3339())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let installs = detect_installs(cmd);
+    build_install_attempt_records(
+        cmd,
+        &installs,
+        &ts,
+        "",
+        verdict,
+        record.get("findings").unwrap_or(&Value::Null),
+    )
+}
+
+/// Append a gate event to the local audit log and SQL query surface.
+pub fn log_event(cmd: &str, verdict: &Verdict) {
+    let installs = detect_installs(cmd);
+    // Keep #190's non-install skip firehose suppressed, but preserve explicit
+    // skip decisions for install-shaped commands when the gate is disabled.
+    if !should_log(verdict, !installs.is_empty()) {
+        return;
+    }
+    let kind = verdict_name(verdict);
     let findings = match verdict {
         Verdict::Block(f) | Verdict::Ask(f) => {
             let safe = f.iter().map(sanitise_finding).collect::<Vec<_>>();
@@ -3527,14 +3891,48 @@ pub fn log_event(cmd: &str, verdict: &Verdict) {
     };
     // Scrub credentials before the cmd lands on disk. See issue #180.
     let safe_cmd = crate::core::secret_redact::redact(cmd);
+    let timestamp = Utc::now().to_rfc3339();
     let record = format!(
         r#"{{"ts":"{}","verdict":"{}","cmd":{},"findings":{}}}"#,
-        Utc::now().to_rfc3339(),
+        timestamp,
         kind,
         serde_json::to_string(safe_cmd.as_ref()).unwrap_or_else(|_| "\"\"".into()),
         findings
     );
-    let _ = append_private_audit_record(&path, &record);
+    let log_result = dirs::data_local_dir()
+        .ok_or_else(|| anyhow::anyhow!("Cannot determine local data directory"))
+        .and_then(|data_dir| {
+            let dir = data_dir.join("contextcrawler");
+            fs::create_dir_all(&dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+            }
+            append_private_audit_record(&dir.join("supply_chain.jsonl"), &record)
+                .map(|_| ())
+                .map_err(anyhow::Error::from)
+        });
+    if let Err(error) = log_result {
+        eprintln!("contextcrawler: warning: could not append supply-chain audit event: {error:#}");
+    }
+
+    let findings_value = serde_json::from_str(&findings).unwrap_or(Value::Null);
+    let attempts = build_install_attempt_records(
+        cmd,
+        &installs,
+        &timestamp,
+        &crate::core::tracking::current_project_path_string(),
+        kind,
+        &findings_value,
+    );
+    if !attempts.is_empty() {
+        let result = crate::core::tracking::Tracker::new()
+            .and_then(|tracker| tracker.record_install_attempts(&attempts).map(|_| ()));
+        if let Err(error) = result {
+            eprintln!("contextcrawler: warning: could not record install attempt: {error:#}");
+        }
+    }
 }
 
 /// Render a Verdict as a human-readable explanation (for hook warnings and CLI).
@@ -3623,14 +4021,44 @@ mod tests {
     fn should_log_suppresses_skip_keeps_real_verdicts() {
         // #190: `Skip` fires for every non-install command — must NOT be logged.
         assert!(
-            !should_log(&Verdict::Skip),
+            !should_log(&Verdict::Skip, false),
             "Skip is the no-install firehose"
         );
+        assert!(should_log(&Verdict::Skip, true));
         // Every real gate decision must still be persisted.
-        assert!(should_log(&Verdict::Allow));
-        assert!(should_log(&Verdict::Block(vec![])));
-        assert!(should_log(&Verdict::Ask(vec![])));
-        assert!(should_log(&Verdict::Unavailable("offline".into())));
+        assert!(should_log(&Verdict::Allow, false));
+        assert!(should_log(&Verdict::Block(vec![]), false));
+        assert!(should_log(&Verdict::Ask(vec![]), false));
+        assert!(should_log(&Verdict::Unavailable("offline".into()), false));
+    }
+
+    #[test]
+    fn install_attempt_backfill_extracts_safe_package_metadata() {
+        let record = serde_json::json!({
+            "ts": "2026-11-16T00:00:00Z",
+            "verdict": "block",
+            "cmd": "npm install @scope/pkg@^1.2.0",
+            "findings": [
+                {
+                    "package": "@scope/pkg",
+                    "reason": {"kind": "KnownVulnerability", "id": "GHSA-1234-5678-90AB"}
+                },
+                {
+                    "package": "@scope/pkg",
+                    "reason": {"kind": "KnownVulnerability", "id": "SECRET"}
+                }
+            ]
+        });
+
+        let attempts = install_attempt_records_from_log(&record);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].package, "@scope/pkg");
+        assert_eq!(attempts[0].version_spec.as_deref(), Some("^1.2.0"));
+        assert_eq!(attempts[0].finding_ids, "GHSA-1234-5678-90AB");
+        assert_eq!(attempts[0].verdict, "block");
+        assert!(attempts[0].resolved_version.is_none());
+        assert_eq!(attempts[0].raw_command, "npm install @scope/pkg@^1.2.0");
+        assert_eq!(attempts[0].project_path, "");
     }
 
     #[test]
@@ -3644,6 +4072,58 @@ mod tests {
         let third = load_config() as *const Config;
         assert_eq!(first, second);
         assert_eq!(second, third);
+    }
+
+    #[test]
+    fn dashboard_config_is_strict_and_uses_gate_defaults() {
+        let config = DashboardConfig::defaults();
+        assert_eq!(config.npm.cooldown_days, 3);
+        assert_eq!(config.pypi.block_severity, "HIGH");
+        assert!(config.pypi.allow_editable);
+        assert!(!config.supply_chain.enabled);
+
+        assert!(toml::from_str::<DashboardConfig>("[cargo]\ncooldown_days = 4").is_err());
+        let mut invalid = config.clone();
+        invalid.npm.block_severity = "URGENT".into();
+        assert!(invalid.validate().is_err());
+        invalid = config.clone();
+        invalid.npm.cooldown_days = 3651;
+        assert!(invalid.validate().is_err());
+        assert!(valid_override_pattern("@types/*"));
+        assert!(!valid_override_pattern("npm install evil"));
+        assert!(!valid_override_pattern("@types/**"));
+    }
+
+    #[test]
+    fn analytics_guide_pins_supported_dashboard_ecosystems() {
+        let guide = include_str!("../../docs/guide/analytics/gain.md");
+        assert!(guide.contains("currently supported npm and PyPI"));
+        assert!(guide.contains("settings and allow/deny overrides"));
+    }
+
+    #[test]
+    fn dashboard_config_write_replaces_file_atomically_with_private_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("supply-chain.toml");
+        fs::write(&path, "old config").unwrap();
+        write_config_atomically(&path, b"[supply_chain]\nenabled = true\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[supply_chain]\nenabled = true\n"
+        );
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "temporary config file should be removed after rename"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 
     #[test]

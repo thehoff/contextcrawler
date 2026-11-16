@@ -166,7 +166,7 @@ fn is_mysql_command(cmd: &str) -> bool {
     )
 }
 
-fn current_project_path_string() -> String {
+pub(crate) fn current_project_path_string() -> String {
     std::env::current_dir()
         .ok()
         .and_then(|p| p.canonicalize().ok())
@@ -253,6 +253,37 @@ pub struct CommandRecord {
     pub saved_tokens: usize,
     /// Savings percentage ((saved / input) * 100)
     pub savings_pct: f64,
+}
+
+/// One pre-install gate decision. The hook runs before execution, so
+/// `resolved_version` remains unknown until a separate post-install source is
+/// available.
+#[derive(Debug, Clone)]
+pub struct InstallAttemptRecord {
+    pub ts: String,
+    pub project_path: String,
+    pub ecosystem: String,
+    pub package: String,
+    pub version_spec: Option<String>,
+    pub resolved_version: Option<String>,
+    pub verdict: String,
+    pub finding_ids: String,
+    pub raw_command: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallProjectSummary {
+    pub project_path: String,
+    pub total_attempts: usize,
+    pub blocked_attempts: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockedPackageSummary {
+    pub ecosystem: String,
+    pub package: String,
+    pub blocked_attempts: usize,
+    pub last_blocked_at: String,
 }
 
 /// Aggregated statistics across all recorded commands.
@@ -431,7 +462,7 @@ pub struct MonthStats {
 }
 
 /// Type alias for command statistics tuple: (command, count, saved_tokens, avg_savings_pct, avg_time_ms)
-type CommandStats = (String, usize, usize, f64, u64);
+pub type CommandStats = (String, usize, usize, f64, u64);
 
 impl Tracker {
     /// Create a new tracker instance.
@@ -591,6 +622,7 @@ impl Tracker {
             )",
             [],
         )?;
+        ensure_install_ledger_schema(&conn)?;
 
         // One-time migration for legacy DBs: `auto_vacuum=INCREMENTAL` set
         // above is a no-op on a DB created in mode 0 (full/none). A single
@@ -729,6 +761,7 @@ impl Tracker {
             )",
             [],
         )?;
+        ensure_install_ledger_schema(&self.conn)?;
         Ok(())
     }
 
@@ -1063,6 +1096,29 @@ impl Tracker {
         &self,
         project_path: Option<&str>, // added
     ) -> Result<Vec<CommandStats>> {
+        self.get_by_command_since(project_path, None)
+    }
+
+    /// Get the top commands by tokens saved over the last `days` calendar days.
+    pub fn get_command_stats_filtered_last_days(
+        &self,
+        project_path: Option<&str>,
+        days: u32,
+    ) -> Result<Vec<CommandStats>> {
+        if days == 0 || days > 36_500 {
+            anyhow::bail!("days must be between 1 and 36500");
+        }
+        let since = (Utc::now().date_naive() - chrono::Duration::days(i64::from(days - 1)))
+            .format("%Y-%m-%d")
+            .to_string();
+        self.get_by_command_since(project_path, Some(&since))
+    }
+
+    fn get_by_command_since(
+        &self,
+        project_path: Option<&str>,
+        since_date: Option<&str>,
+    ) -> Result<Vec<CommandStats>> {
         let (project_exact, project_glob) = project_filter_params(project_path); // added
                                                                                  // Avg% is volume-weighted (SUM(saved)/SUM(input)) to match the
                                                                                  // summary-level metric — an unweighted AVG(savings_pct) over-counts
@@ -1075,12 +1131,13 @@ impl Tracker {
                     AVG(exec_time_ms)
              FROM commands
              WHERE (?1 IS NULL OR project_path = ?1 OR project_path GLOB ?2)
+               AND (?3 IS NULL OR DATE(timestamp) >= ?3)
              GROUP BY ctxcrl_cmd
              ORDER BY SUM(saved_tokens) DESC
              LIMIT 10", // added: project filter in WHERE
         )?;
 
-        let rows = stmt.query_map(params![project_exact, project_glob], |row| {
+        let rows = stmt.query_map(params![project_exact, project_glob, since_date], |row| {
             // added: params
             Ok((
                 row.get::<_, String>(0)?,
@@ -1693,6 +1750,177 @@ impl Tracker {
         Ok(saved)
     }
 
+    /// Persist the requested package set and gate decision before the host
+    /// executes the install command. Repeated ETL of one JSONL event is safe.
+    pub fn record_install_attempts(&self, attempts: &[InstallAttemptRecord]) -> Result<usize> {
+        let mut inserted = 0;
+        for attempt in attempts {
+            let raw_command = crate::core::secret_redact::redact(&attempt.raw_command);
+            inserted += self.conn.execute(
+                "INSERT INTO installs
+                    (ts, project_path, ecosystem, package, version_spec,
+                     resolved_version, verdict, finding_ids, raw_command)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                 WHERE NOT EXISTS (
+                    SELECT 1 FROM installs
+                    WHERE ts = ?1 AND project_path = ?2 AND ecosystem = ?3
+                      AND package = ?4
+                      AND COALESCE(version_spec, '') = COALESCE(?5, '')
+                      AND raw_command = ?9
+                 )",
+                params![
+                    attempt.ts,
+                    attempt.project_path,
+                    attempt.ecosystem,
+                    attempt.package,
+                    attempt.version_spec,
+                    attempt.resolved_version,
+                    attempt.verdict,
+                    attempt.finding_ids,
+                    raw_command.as_ref(),
+                ],
+            )?;
+        }
+        Ok(inserted)
+    }
+
+    pub fn install_ledger_backfilled(&self) -> Result<bool> {
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM install_ledger_meta WHERE key = 'supply_chain_backfill_v1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(value.as_deref() == Some("complete"))
+    }
+
+    pub fn mark_install_ledger_backfilled(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO install_ledger_meta (key, value)
+             VALUES ('supply_chain_backfill_v1', 'complete')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_install_attempts(
+        &self,
+        project_path: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<InstallAttemptRecord>> {
+        let (project_exact, project_glob) = project_filter_params(project_path);
+        let mut statement = self.conn.prepare(
+            "SELECT ts, project_path, ecosystem, package, version_spec,
+                    resolved_version, verdict, finding_ids, raw_command
+             FROM installs
+             WHERE (?1 IS NULL OR project_path = ?1 OR project_path GLOB ?2)
+             ORDER BY ts DESC, id DESC
+             LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![
+                project_exact,
+                project_glob,
+                limit.min(i64::MAX as usize) as i64
+            ],
+            |row| {
+                Ok(InstallAttemptRecord {
+                    ts: row.get(0)?,
+                    project_path: row.get(1)?,
+                    ecosystem: row.get(2)?,
+                    package: row.get(3)?,
+                    version_spec: row.get(4)?,
+                    resolved_version: row.get(5)?,
+                    verdict: row.get(6)?,
+                    finding_ids: row.get(7)?,
+                    raw_command: row.get(8)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn get_install_attempt_counts(&self, project_path: Option<&str>) -> Result<(usize, usize)> {
+        let (project_exact, project_glob) = project_filter_params(project_path);
+        let (total, blocked): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(verdict = 'block'), 0)
+             FROM installs
+             WHERE (?1 IS NULL OR project_path = ?1 OR project_path GLOB ?2)",
+            params![project_exact, project_glob],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((total as usize, blocked as usize))
+    }
+
+    pub fn get_recent_blocked_packages(
+        &self,
+        since: &str,
+        limit: usize,
+    ) -> Result<Vec<BlockedPackageSummary>> {
+        let mut statement = self.conn.prepare(
+            "SELECT ecosystem, package, COUNT(*), MAX(ts)
+             FROM installs
+             WHERE verdict = 'block' AND ts >= ?1
+             GROUP BY ecosystem, package
+             ORDER BY COUNT(*) DESC, MAX(ts) DESC, ecosystem, package
+             LIMIT ?2",
+        )?;
+        let rows =
+            statement.query_map(params![since, limit.min(i64::MAX as usize) as i64], |row| {
+                Ok(BlockedPackageSummary {
+                    ecosystem: row.get(0)?,
+                    package: row.get(1)?,
+                    blocked_attempts: row.get::<_, i64>(2)? as usize,
+                    last_blocked_at: row.get(3)?,
+                })
+            })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn get_recent_blocked_count_for_pattern(
+        &self,
+        pattern: &str,
+        since: &str,
+    ) -> Result<usize> {
+        let glob = pattern.ends_with("/*").then_some(pattern);
+        let count = self.conn.query_row(
+            "SELECT COUNT(*) FROM installs
+             WHERE verdict = 'block' AND ts >= ?1
+               AND (package = ?2 OR (?3 IS NOT NULL AND package GLOB ?3))",
+            params![since, pattern, glob],
+            |row| row.get::<_, i64>(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    pub fn get_install_projects(&self) -> Result<Vec<InstallProjectSummary>> {
+        let mut statement = self.conn.prepare(
+            "WITH projects AS (
+                SELECT project_path FROM commands
+                WHERE project_path IS NOT NULL AND project_path != ''
+                UNION
+                SELECT project_path FROM installs
+                WHERE project_path IS NOT NULL AND project_path != ''
+             )
+             SELECT projects.project_path, COUNT(installs.ts),
+                    COALESCE(SUM(installs.verdict = 'block'), 0)
+             FROM projects
+             LEFT JOIN installs ON installs.project_path = projects.project_path
+             GROUP BY projects.project_path
+             ORDER BY projects.project_path",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(InstallProjectSummary {
+                project_path: row.get(0)?,
+                total_attempts: row.get::<_, i64>(1)? as usize,
+                blocked_attempts: row.get::<_, i64>(2)? as usize,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Number of distinct project paths.
     pub fn projects_count(&self) -> Result<i64> {
         let count: i64 = self.conn.query_row(
@@ -1761,6 +1989,70 @@ fn get_db_path() -> Result<PathBuf> {
     // old-path/old-schema DB is left orphaned on disk, untouched.
     let data_dir = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
     Ok(data_dir.join(RTK_DATA_DIR).join(HISTORY_DB))
+}
+
+fn ensure_install_ledger_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS installs (
+            id INTEGER PRIMARY KEY,
+            ts TEXT NOT NULL DEFAULT '',
+            project_path TEXT NOT NULL DEFAULT '',
+            ecosystem TEXT NOT NULL DEFAULT '',
+            package TEXT NOT NULL DEFAULT '',
+            version_spec TEXT,
+            resolved_version TEXT,
+            verdict TEXT NOT NULL DEFAULT 'unknown',
+            finding_ids TEXT NOT NULL DEFAULT '',
+            raw_command TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS install_ledger_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );",
+    )?;
+    ensure_columns(
+        conn,
+        "installs",
+        &[
+            ("id", "INTEGER"),
+            ("ts", "TEXT NOT NULL DEFAULT ''"),
+            ("project_path", "TEXT NOT NULL DEFAULT ''"),
+            ("ecosystem", "TEXT NOT NULL DEFAULT ''"),
+            ("package", "TEXT NOT NULL DEFAULT ''"),
+            ("version_spec", "TEXT"),
+            ("resolved_version", "TEXT"),
+            ("verdict", "TEXT NOT NULL DEFAULT 'unknown'"),
+            ("finding_ids", "TEXT NOT NULL DEFAULT ''"),
+            ("raw_command", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )?;
+    ensure_columns(
+        conn,
+        "install_ledger_meta",
+        &[("key", "TEXT"), ("value", "TEXT NOT NULL DEFAULT ''")],
+    )?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_installs_project_ts
+             ON installs(project_path, ts);
+         CREATE INDEX IF NOT EXISTS idx_installs_ts
+             ON installs(ts);",
+    )?;
+    Ok(())
+}
+
+fn ensure_columns(conn: &Connection, table: &str, required: &[(&str, &str)]) -> Result<()> {
+    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    for (name, definition) in required {
+        if !columns.contains(*name) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {name} {definition}"
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 /// Lexically resolve `.` and `..` components in a path without touching the
@@ -2049,6 +2341,156 @@ pub fn args_display(args: &[OsString]) -> String {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn install_ledger_repairs_a_stale_schema_without_dropping_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE installs (
+                id INTEGER PRIMARY KEY,
+                ts TEXT NOT NULL,
+                raw_command TEXT
+             );
+             INSERT INTO installs (ts, raw_command)
+             VALUES ('2026-01-01T00:00:00Z', 'npm install legacy');
+             CREATE TABLE install_ledger_meta (key TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+
+        ensure_install_ledger_schema(&conn).unwrap();
+        let package: String = conn
+            .query_row("SELECT package FROM installs LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(package, "");
+        let tracker = Tracker { conn };
+        assert!(!tracker.install_ledger_backfilled().unwrap());
+        tracker.mark_install_ledger_backfilled().unwrap();
+        assert!(tracker.install_ledger_backfilled().unwrap());
+    }
+
+    #[test]
+    fn install_attempts_are_idempotent_project_scoped_and_secret_redacted() {
+        let tracker = Tracker::new_in_memory().unwrap();
+        let project_path = "/repo/client[1]";
+        let attempt = InstallAttemptRecord {
+            ts: "2026-11-16T00:00:00Z".into(),
+            project_path: project_path.into(),
+            ecosystem: "npm".into(),
+            package: "@scope/pkg".into(),
+            version_spec: Some("^4.18.0".into()),
+            resolved_version: None,
+            verdict: "block".into(),
+            finding_ids: "GHSA-1234-5678-90ab".into(),
+            raw_command: "npm install --token supersecret42 @scope/pkg@^4.18.0".into(),
+        };
+        assert_eq!(
+            tracker
+                .record_install_attempts(std::slice::from_ref(&attempt))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            tracker.record_install_attempts(&[attempt.clone()]).unwrap(),
+            0
+        );
+        let mut second_spec = attempt.clone();
+        second_spec.version_spec = Some("~4.18.0".into());
+        assert_eq!(tracker.record_install_attempts(&[second_spec]).unwrap(), 1);
+
+        let records = tracker
+            .get_install_attempts(Some(project_path), 10)
+            .unwrap();
+        assert_eq!(records.len(), 2);
+        let version_specs = records
+            .iter()
+            .filter_map(|record| record.version_spec.as_deref())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(version_specs.contains("^4.18.0"));
+        assert!(version_specs.contains("~4.18.0"));
+        assert!(!records[0].raw_command.contains("supersecret42"));
+        assert_eq!(
+            tracker
+                .get_install_attempt_counts(Some(project_path))
+                .unwrap(),
+            (2, 2)
+        );
+        let projects = tracker.get_install_projects().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].project_path, project_path);
+        assert_eq!(projects[0].blocked_attempts, 2);
+    }
+
+    #[test]
+    fn recent_blocked_package_suggestions_only_count_blocked_rows() {
+        let tracker = Tracker::new_in_memory().unwrap();
+        let make_attempt = |ts: &str, verdict: &str| InstallAttemptRecord {
+            ts: ts.into(),
+            project_path: "/repo".into(),
+            ecosystem: "npm".into(),
+            package: "example".into(),
+            version_spec: None,
+            resolved_version: None,
+            verdict: verdict.into(),
+            finding_ids: String::new(),
+            raw_command: "npm install example".into(),
+        };
+        tracker
+            .record_install_attempts(&[
+                make_attempt("2026-11-15T00:00:00Z", "block"),
+                make_attempt("2026-11-16T00:00:00Z", "block"),
+                make_attempt("2026-11-16T01:00:00Z", "ask"),
+            ])
+            .unwrap();
+        let rows = tracker
+            .get_recent_blocked_packages("2026-11-14T00:00:00", 10)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].package, "example");
+        assert_eq!(rows[0].blocked_attempts, 2);
+        assert_eq!(rows[0].last_blocked_at, "2026-11-16T00:00:00Z");
+        assert_eq!(
+            tracker
+                .get_recent_blocked_count_for_pattern("example", "2026-11-14T00:00:00")
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            tracker
+                .get_recent_blocked_count_for_pattern("exam*", "2026-11-14T00:00:00")
+                .unwrap(),
+            0,
+            "only a trailing /* is treated as a wildcard"
+        );
+    }
+
+    #[test]
+    fn recent_blocked_pattern_count_matches_scoped_glob() {
+        let tracker = Tracker::new_in_memory().unwrap();
+        let attempt = |package: &str| InstallAttemptRecord {
+            ts: "2026-11-16T00:00:00Z".into(),
+            project_path: "/repo".into(),
+            ecosystem: "npm".into(),
+            package: package.into(),
+            version_spec: None,
+            resolved_version: None,
+            verdict: "block".into(),
+            finding_ids: String::new(),
+            raw_command: "npm install".into(),
+        };
+        tracker
+            .record_install_attempts(&[
+                attempt("@types/a"),
+                attempt("@types/b"),
+                attempt("@types-extra/a"),
+            ])
+            .unwrap();
+        assert_eq!(
+            tracker
+                .get_recent_blocked_count_for_pattern("@types/*", "2026-11-14T00:00:00")
+                .unwrap(),
+            2
+        );
+    }
 
     #[test]
     fn record_parse_failure_scrubs_error_message() {
@@ -3328,6 +3770,41 @@ mod tests {
         assert_eq!(weak_filter_tool_key("contextcrawler grep -r foo"), "grep");
         assert_eq!(weak_filter_tool_key("contextcrawler ls"), "ls");
         assert_eq!(weak_filter_tool_key(""), "");
+    }
+
+    #[test]
+    fn command_stats_last_days_excludes_older_rows() {
+        let tracker = Tracker::new_in_memory().expect("create in-memory tracker");
+        let today = Utc::now().date_naive();
+        let old_date = (today - chrono::Duration::days(30))
+            .format("%Y-%m-%d")
+            .to_string();
+        let today_date = today.format("%Y-%m-%d").to_string();
+        for (date, command, saved) in [
+            (&old_date, "contextcrawler old-command", 1000),
+            (&today_date, "contextcrawler recent-command", 100),
+        ] {
+            tracker
+                .conn
+                .execute(
+                    "INSERT INTO commands
+                 (timestamp, original_cmd, ctxcrl_cmd, input_tokens, output_tokens,
+                  saved_tokens, savings_pct, exec_time_ms, project_path)
+                 VALUES (?1, '', ?2, ?3, 0, ?3, 100, 1, '/repo')",
+                    params![format!("{date}T12:00:00Z"), command, saved],
+                )
+                .expect("insert command row");
+        }
+
+        let stats = tracker
+            .get_command_stats_filtered_last_days(None, 30)
+            .expect("query recent command stats");
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].0, "contextcrawler recent-command");
+        assert_eq!(stats[0].2, 100);
+        assert!(tracker
+            .get_command_stats_filtered_last_days(None, 0)
+            .is_err());
     }
 
     #[test]

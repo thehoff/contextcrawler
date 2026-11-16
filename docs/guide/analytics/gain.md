@@ -30,7 +30,48 @@ contextcrawler gain --quota -t pro   # use pro tier token budget for estimate
 # Export
 contextcrawler gain --all --format json > savings.json
 contextcrawler gain --all --format csv  > savings.csv
+# Local dashboard (loopback only)
+contextcrawler gain --web
 ```
+
+The local dashboard includes savings analytics and a **Security** pane for
+recent Tirith and supply-chain gate summaries. Security views omit commands
+and raw evidence; routine non-install supply-chain skips are not logged. The
+Tirith trust manager can add a host-wide, rule-specific grant or revoke an
+existing grant after explicit confirmation. Additions are limited to Tirith's
+`project` or `user` scopes and use Tirith's default expiry. Every dashboard
+trust mutation is recorded in
+`$XDG_DATA_HOME/contextcrawler/trust_actions.jsonl` (or the platform's local
+application-data directory). The server binds to `127.0.0.1`; trust mutations
+are accepted only as JSON requests, and the dashboard does not provide
+authentication or remote access.
+
+The **Supply chain** pane edits the gate's currently supported npm and PyPI
+settings and allow/deny overrides. It validates every change, previews the
+generated TOML before saving, and atomically replaces
+`supply-chain.toml`. Changes that weaken checks require an explicit
+confirmation. Dashboard actions are recorded in
+`$XDG_DATA_HOME/contextcrawler/supply_chain_actions.jsonl` (or the platform's
+local application-data directory); edits detected after a dashboard save are
+labelled `external (source unknown)` because the editor cannot identify the
+originating process. Suggestions are based on past blocked attempts; they
+cannot be approved retroactively. One-time approval is only available during a
+live install prompt.
+
+The **Installs** pane is an attempt ledger, not proof of completed installs:
+the gate records requested package versions and its pre-execution verdict.
+Resolved versions are unknown, and rows backfilled from older logs have no
+project path. Commands are stored with secrets redacted and are not returned
+by the dashboard API.
+
+The **Cost** pane estimates dollars saved at the selected Claude API input
+rate. Built-in rates are Sonnet 4.6 ($3 / MTok), Opus 4.7 ($5 / MTok), and
+Haiku 4.5 ($1 / MTok); a custom tier accepts separate input and output rates.
+Estimates use saved tokens × input price, rounded to cents. They are not actual
+billed savings and exclude cache pricing and tokenizer differences. Rates are
+from [Anthropic's pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing).
+The pane shows lifetime and last-30-calendar-day totals; its command and daily
+breakdowns cover the last 30 calendar days.
 
 ## Daily breakdown
 

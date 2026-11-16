@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 fn read_one_request_body(listener: TcpListener) -> Vec<u8> {
     let (mut stream, _) = listener.accept().expect("accept connection");
@@ -86,4 +87,61 @@ fn curl_forwards_piped_stdin_body() {
 
     let received = server.join().expect("server thread");
     assert_eq!(received, body, "server must receive the exact stdin body");
+}
+
+#[test]
+fn curl_compacts_valid_ndjson_in_the_real_binary() {
+    let response_body = include_bytes!("fixtures/curl/ndjson_pretty.jsonl").to_vec();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("local addr").port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set read timeout");
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let n = stream.read(&mut chunk).expect("read request");
+            assert!(n > 0, "client closed before sending HTTP headers");
+            request.extend_from_slice(&chunk[..n]);
+        }
+
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            response_body.len()
+        )
+        .expect("write response headers");
+        stream
+            .write_all(&response_body)
+            .expect("write response body");
+    });
+
+    let output = Command::new(env!("CARGO_BIN_EXE_contextcrawler"))
+        .args(["curl", &format!("http://127.0.0.1:{port}/events")])
+        .env("CONTEXTCRAWLER_TEST_MODE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run contextcrawler curl");
+    server.join().expect("server thread");
+
+    assert!(
+        output.status.success(),
+        "contextcrawler curl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual = String::from_utf8(output.stdout).expect("UTF-8 response");
+    let expected = concat!(
+        "{\"id\":1,\"event\":\"created\",\"message\":\"first record\"}\n",
+        "\n",
+        "{\"id\":2,\"event\":\"updated\",\"message\":\"second record\"}\n",
+        "{\"id\":3,\"event\":\"deleted\",\"message\":\"third record\"}\n",
+        "\n"
+    );
+    assert_eq!(
+        actual, expected,
+        "real CLI must preserve records and blank lines"
+    );
 }

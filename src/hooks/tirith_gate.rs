@@ -1516,6 +1516,57 @@ fn extract_host(raw: &str) -> Option<String> {
     Some(host.to_string())
 }
 
+/// Return safe, rule-specific host targets for the dashboard's explicit
+/// trust-confirmation flow. Only URL evidence and identifier-shaped rules
+/// reach the result; raw evidence is never returned.
+pub(crate) fn trust_targets(tirith_json: &str) -> Vec<(String, String)> {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(tirith_json) else {
+        return Vec::new();
+    };
+    let Some(findings) = parsed.get("findings").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+
+    let mut targets = Vec::new();
+    for finding in findings {
+        let Some(rule_id) = finding.get("rule_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if rule_id.is_empty()
+            || rule_id.len() > 128
+            || !rule_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            continue;
+        }
+        for evidence in finding
+            .get("evidence")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("url"))
+        {
+            let Some(host) = evidence
+                .get("raw")
+                .and_then(|v| v.as_str())
+                .and_then(extract_host)
+            else {
+                continue;
+            };
+            if !targets.iter().any(|(existing_host, existing_rule)| {
+                existing_host == &host && existing_rule == rule_id
+            }) {
+                targets.push((host, rule_id.to_owned()));
+            }
+            if targets.len() >= 25 {
+                return targets;
+            }
+        }
+    }
+    targets
+}
+
 /// Build a copy-paste Tirith trust suggestion from a block verdict JSON, to be
 /// surfaced in the Ask permission reason so the user can act on the flag
 /// without digging through logs (#197).
@@ -1948,6 +1999,20 @@ mod tests {
             "valid rule still surfaces"
         );
         assert!(out.contains("h.example.com"), "valid host still surfaces");
+    }
+
+    #[test]
+    fn trust_targets_only_return_hosts_and_rule_specific_pairs() {
+        let json = r#"{"findings":[
+            {"rule_id":"curl_pipe_shell","evidence":[{"type":"url","raw":"https://user:secret@example.com/install.sh?token=hidden"}]},
+            {"rule_id":"bad\nrule","evidence":[{"type":"url","raw":"https://other.example/path"}]},
+            {"rule_id":"plain_http_to_sink","evidence":[{"type":"text","raw":"other.example"}]}
+        ]}"#;
+        let targets = trust_targets(json);
+        assert_eq!(
+            targets,
+            vec![("example.com".to_string(), "curl_pipe_shell".to_string())]
+        );
     }
 
     #[test]
@@ -2716,7 +2781,10 @@ mod gate_corpus {
                 let value: serde_json::Value =
                     serde_json::from_str(line).expect("every corpus line is JSON");
                 Entry {
-                    cmd: value["cmd"].as_str().expect("corpus entry has cmd").to_string(),
+                    cmd: value["cmd"]
+                        .as_str()
+                        .expect("corpus entry has cmd")
+                        .to_string(),
                     tirith: value["tirith"]
                         .as_str()
                         .expect("corpus entry has tirith")
@@ -2760,7 +2828,10 @@ mod gate_corpus {
             BASELINE_SUPPRESSED - suppressed,
         );
 
-        println!("gate corpus: {suppressed}/{} suppressed ({rate:.1}%)", entries.len());
+        println!(
+            "gate corpus: {suppressed}/{} suppressed ({rate:.1}%)",
+            entries.len()
+        );
     }
 
     #[test]

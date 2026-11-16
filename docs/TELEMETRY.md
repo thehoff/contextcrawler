@@ -9,6 +9,16 @@
 > design that is kept intentionally dead, so it is accurate should the
 > kill-switch ever be lifted.
 
+Separately, `contextcrawler observe` supports opt-in, local-only diagnostics
+with `CONTEXTCRAWLER_OBSERVE_DIAGNOSTICS=1`. The bounded
+`observe_diagnostics.jsonl` log lives under the platform-local
+`contextcrawler` data directory and keeps one rotated file. It records only
+fixed tool/filter labels, static outcomes, byte/line counts, available grep
+match/group counts, and sampled repeated-line counts. It never records
+commands, paths, patterns, URLs, or output contents. Diagnostics are disabled
+by default; unset the variable or set it to `0` to disable them. A write
+failure warns on stderr but does not change Observe output.
+
 contextcrawler is *designed* to collect anonymous, aggregate usage metrics once per day to help improve the product. Telemetry is **disabled by default** and, when not killed outright, requires explicit consent during `contextcrawler init` or `contextcrawler telemetry enable`.
 
 ## Data Collector

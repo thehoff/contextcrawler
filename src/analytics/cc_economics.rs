@@ -14,6 +14,35 @@ use crate::core::utils::{format_cpt, format_tokens, format_usd};
 
 // ── Constants ──
 
+/// First-party Claude API base prices in USD per million tokens.
+/// Verified against https://platform.claude.com/docs/en/about-claude/pricing
+/// on 2026-11-16. Savings estimates use input pricing because the tokens
+/// tracked as saved are removed from command output before model input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TierPrice {
+    pub tier: &'static str,
+    pub input_price_per_mtok: f64,
+    pub output_price_per_mtok: f64,
+}
+
+pub fn price_for_tier(tier: &str) -> Option<TierPrice> {
+    let (tier, input_price_per_mtok, output_price_per_mtok) = match tier {
+        "sonnet-4.6" => ("sonnet-4.6", 3.0, 15.0),
+        "opus-4.7" => ("opus-4.7", 5.0, 25.0),
+        "haiku-4.5" => ("haiku-4.5", 1.0, 5.0),
+        _ => return None,
+    };
+    Some(TierPrice {
+        tier,
+        input_price_per_mtok,
+        output_price_per_mtok,
+    })
+}
+
+pub fn dollars_saved(tokens_saved: usize, input_price_per_mtok: f64) -> f64 {
+    ((tokens_saved as f64 * input_price_per_mtok / 1_000_000.0) * 100.0).round() / 100.0
+}
+
 // API pricing ratios (verified Feb 2026, consistent across Claude models <=200K context)
 // Source: https://docs.anthropic.com/en/docs/about-claude/models
 const WEIGHT_OUTPUT: f64 = 5.0; // Output = 5x input
@@ -395,11 +424,13 @@ fn compute_totals(periods: &[PeriodEconomics]) -> Totals {
     // Compute global dual metrics (legacy)
     if totals.cc_total_tokens > 0 {
         totals.blended_cpt = Some(totals.cc_cost / totals.cc_total_tokens as f64);
-        totals.savings_blended = Some(totals.ctxcrl_saved_tokens as f64 * totals.blended_cpt.unwrap());
+        totals.savings_blended =
+            Some(totals.ctxcrl_saved_tokens as f64 * totals.blended_cpt.unwrap());
     }
     if totals.cc_active_tokens > 0 {
         totals.active_cpt = Some(totals.cc_cost / totals.cc_active_tokens as f64);
-        totals.savings_active = Some(totals.ctxcrl_saved_tokens as f64 * totals.active_cpt.unwrap());
+        totals.savings_active =
+            Some(totals.ctxcrl_saved_tokens as f64 * totals.active_cpt.unwrap());
     }
 
     totals
@@ -837,6 +868,36 @@ fn print_csv_row(p: &PeriodEconomics) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tier_prices_match_published_first_party_rates() {
+        assert_eq!(
+            price_for_tier("sonnet-4.6"),
+            Some(TierPrice {
+                tier: "sonnet-4.6",
+                input_price_per_mtok: 3.0,
+                output_price_per_mtok: 15.0,
+            })
+        );
+        assert_eq!(
+            price_for_tier("opus-4.7")
+                .map(|price| (price.input_price_per_mtok, price.output_price_per_mtok)),
+            Some((5.0, 25.0))
+        );
+        assert_eq!(
+            price_for_tier("haiku-4.5")
+                .map(|price| (price.input_price_per_mtok, price.output_price_per_mtok)),
+            Some((1.0, 5.0))
+        );
+        assert_eq!(price_for_tier("unknown"), None);
+    }
+
+    #[test]
+    fn dollar_estimates_round_to_cents_using_input_rate() {
+        assert_eq!(dollars_saved(76_099_018, 3.0), 228.30);
+        assert_eq!(dollars_saved(17_482_753, 3.0), 52.45);
+        assert_eq!(dollars_saved(100_000, 0.0), 0.0);
+    }
 
     #[test]
     fn test_convert_saturday_to_monday() {

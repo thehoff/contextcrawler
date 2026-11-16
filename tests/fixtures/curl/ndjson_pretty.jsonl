@@ -1,0 +1,4 @@
+{              "id" : 1,          "event" : "created",       "message" : "first record"          }
+
+{              "id" : 2,          "event" : "updated",       "message" : "second record"         }
+{              "id" : 3,          "event" : "deleted",       "message" : "third record"          }

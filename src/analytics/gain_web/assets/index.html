@@ -192,6 +192,35 @@
     padding: 40px 20px;
     font-size: 13px;
   }
+  dialog.trust-dialog {
+    max-width: 520px;
+    width: calc(100% - 32px);
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--pink);
+    border-radius: 10px;
+    padding: 24px;
+  }
+  dialog.trust-dialog::backdrop { background: rgba(0, 0, 0, 0.75); }
+  .trust-dialog label { display: block; margin: 14px 0 6px; color: var(--text-muted); }
+  .trust-dialog input, .trust-dialog select {
+    width: 100%; padding: 9px; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 6px; font: inherit;
+  }
+  .trust-dialog .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+  .code-block {
+    overflow: auto; max-height: 420px; padding: 14px; white-space: pre;
+    color: var(--text); background: var(--bg); border: 1px solid var(--border);
+    border-radius: 6px; font-size: 12px;
+  }
+  .supply-chain-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .supply-chain-grid .card { overflow: visible; }
+  .supply-chain-grid label { display: block; margin: 12px 0 4px; color: var(--text-muted); }
+  .supply-chain-grid input[type="number"], .supply-chain-grid select {
+    width: 100%; padding: 8px; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 6px; font: inherit;
+  }
+  .supply-chain-help { color: var(--text-muted); font-size: 11px; }
   .error {
     color: var(--pink);
     background: rgba(255, 42, 157, 0.06);
@@ -299,9 +328,13 @@
       <a class="nav-item"        data-pane="fail">   Parse failures</a>
       <a class="nav-item"        data-pane="bounds"> Release boundaries</a>
       <a class="nav-item"        data-pane="insight">Insights</a>
+      <a class="nav-item"        data-pane="security">Security</a>
+      <a class="nav-item"        data-pane="supply-chain">Supply chain</a>
+      <a class="nav-item"        data-pane="installs">Installs</a>
+      <a class="nav-item"        data-pane="cost">Cost</a>
     </nav>
     <div class="footer">
-      <div>local · read-only · 127.0.0.1</div>
+      <div>local · loopback-only · audited trust changes</div>
       <div style="margin-top:6px"><a href="https://github.com/thehoff/contextcrawler/issues/162" target="_blank">#162</a></div>
       <div class="refresh-row"><span class="refresh-dot"></span> auto-refresh every 30s</div>
     </div>
@@ -322,6 +355,36 @@
         </div>
         <div id="summary-top"><div class="loading">loading…</div></div>
       </div>
+    </section>
+
+    <!-- === COST === -->
+    <section class="pane" data-pane="cost">
+      <div class="pane-toolbar"><h2 style="margin:0">Cost</h2><div class="spacer"></div><button class="export-btn" data-export="cost" data-fmt="json">↓ JSON</button><button class="export-btn" data-export="cost" data-fmt="csv">↓ CSV</button></div>
+      <p class="lede">Estimated API input cost avoided by tracked token savings. Estimates use first-party Claude base input rates; cache, output-token pricing, and tokenizer differences are excluded.</p>
+      <div class="pane-toolbar">
+        <label for="economics-tier" style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.1em;">Model tier</label>
+        <select id="economics-tier" class="toolbar-select">
+          <option value="sonnet-4.6">Sonnet 4.6 — $3 / MTok</option>
+          <option value="opus-4.7">Opus 4.7 — $5 / MTok</option>
+          <option value="haiku-4.5">Haiku 4.5 — $1 / MTok</option>
+          <option value="custom">Custom</option>
+        </select>
+        <label id="economics-custom-label" for="economics-custom-input" hidden>Custom $ / MTok</label>
+        <input id="economics-custom-input" class="toolbar-input" type="number" min="0" max="1000000" step="any" placeholder="Input" aria-label="Custom input price per million tokens" hidden>
+        <input id="economics-custom-output" class="toolbar-input" type="number" min="0" max="1000000" step="any" placeholder="Output" aria-label="Custom output price per million tokens" hidden>
+        <span class="spacer"></span>
+        <span class="panel-meta" id="economics-rate">—</span>
+      </div>
+      <div class="cards" id="economics-cards"><div class="loading">loading…</div></div>
+      <div class="panel">
+        <div class="panel-head"><h3>Estimated savings per day</h3><span class="panel-meta" id="economics-range">last 30 days</span></div>
+        <svg class="spark" id="economics-spark" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Top commands by dollars saved</h3><span class="panel-meta">last 30 days · top 10</span></div>
+        <div id="economics-commands"><div class="loading">loading…</div></div>
+      </div>
+      <p class="panel-meta">Rates: <a href="https://platform.claude.com/docs/en/about-claude/pricing" target="_blank" rel="noopener">Anthropic pricing</a>. Savings are estimates based on tokens saved × input price.</p>
     </section>
 
     <!-- === BY DAY === -->
@@ -382,6 +445,128 @@
       <p class="lede">Patterns detected across your tracked commands.</p>
       <div id="insight-body"><div class="loading">loading…</div></div>
     </section>
+
+    <!-- === SECURITY === -->
+    <section class="pane" data-pane="security">
+      <div class="pane-toolbar"><h2 style="margin:0">Security</h2><div class="spacer"></div><button class="export-btn" data-export="security" data-fmt="json">↓ JSON</button><button class="export-btn" data-export="security" data-fmt="csv">↓ CSV</button></div>
+      <p class="lede">Local Tirith and supply-chain gate activity. Routine non-install skips are not logged.</p>
+      <div class="cards" id="security-cards"><div class="loading">loading…</div></div>
+      <div class="panel">
+        <div class="panel-head"><h3>Top blocked packages</h3><span class="panel-meta">top 10</span></div>
+        <div id="security-packages"><div class="loading">loading…</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Tirith rules</h3><span class="panel-meta">recent logged downgrades</span></div>
+        <div id="security-rules"><div class="loading">loading…</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Tirith actions</h3><span class="panel-meta">recent logged downgrades</span></div>
+        <div id="security-actions"><div class="loading">loading…</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Recent gate activity</h3><span class="panel-meta">last 100 events</span></div>
+        <div id="security-recent"><div class="loading">loading…</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Tirith trust manager</h3><span class="panel-meta">explicit, audited changes</span></div>
+        <p class="lede">Trust grants can suppress matching Tirith findings. Dashboard additions are rule-specific, broad over the host, and expire according to Tirith defaults.</p>
+        <div id="security-trust"><div class="loading">loading…</div></div>
+        <h3>Recent trust changes</h3>
+        <div id="security-trust-audit"><div class="loading">loading…</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Recent supply-chain blocks</h3><span class="panel-meta">last 100 events</span></div>
+        <div id="security-blocks"><div class="loading">loading…</div></div>
+      </div>
+      <dialog class="trust-dialog" id="trust-dialog">
+        <form id="trust-add-form">
+          <h3>Confirm Tirith trust grant</h3>
+          <p class="lede">This is an allow-list change. Review its scope before confirming.</p>
+          <label for="trust-host">Host pattern</label>
+          <input id="trust-host" readonly>
+          <label for="trust-rule">Tirith rule</label>
+          <input id="trust-rule" readonly>
+          <label for="trust-scope">Grant scope</label>
+          <select id="trust-scope">
+            <option value="project">This project</option>
+            <option value="user">Every project for this user</option>
+          </select>
+          <p class="error" id="trust-blast-radius"></p>
+          <div class="dialog-actions">
+            <button type="button" id="trust-cancel">Cancel</button>
+            <button type="submit" id="trust-confirm">Confirm and add trust</button>
+          </div>
+          <div id="trust-add-error" aria-live="polite"></div>
+        </form>
+      </dialog>
+    </section>
+
+    <!-- === SUPPLY CHAIN === -->
+    <section class="pane" data-pane="supply-chain">
+      <div class="pane-toolbar"><h2 style="margin:0">Supply chain</h2><div class="spacer"></div><button class="export-btn" data-export="supplyChain" data-fmt="json">↓ JSON</button></div>
+      <p class="lede">Manage local pre-install checks without editing TOML. The gate currently supports npm and PyPI. Changes are validated, previewed, written atomically, and audited.</p>
+      <div id="supply-chain-error" aria-live="polite"></div>
+      <div id="supply-chain-settings"><div class="loading">loading…</div></div>
+      <div class="panel">
+        <div class="panel-head"><h3>Overrides</h3><span class="panel-meta">exact package names and trailing <code>/*</code> globs</span></div>
+        <div id="supply-chain-overrides"><div class="loading">loading…</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Suggest from recent blocks</h3><span class="panel-meta">last 7 days</span></div>
+        <div id="supply-chain-suggestions"><div class="loading">loading…</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Config diff preview</h3><span class="panel-meta">three-line context</span></div>
+        <pre id="supply-chain-diff" class="code-block">Change a setting, then preview the generated TOML before saving.</pre>
+        <div class="dialog-actions">
+          <button type="button" id="supply-chain-preview">Preview changes</button>
+          <button type="button" id="supply-chain-save" disabled>Save reviewed changes</button>
+        </div>
+        <details><summary>View raw TOML</summary><pre id="supply-chain-raw" class="code-block"></pre></details>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Audit log</h3><span class="panel-meta">most recent 50 actions</span></div>
+        <div id="supply-chain-audit"><div class="loading">loading…</div></div>
+      </div>
+      <dialog class="trust-dialog" id="supply-chain-confirm-dialog">
+        <form id="supply-chain-confirm-form">
+          <h3>Confirm supply-chain change</h3>
+          <p class="lede">This change weakens one or more gate protections:</p>
+          <ul id="supply-chain-blast-radius"></ul>
+          <div class="dialog-actions">
+            <button type="button" id="supply-chain-confirm-cancel">Cancel</button>
+            <button type="submit" id="supply-chain-confirm-submit">Confirm and save</button>
+          </div>
+          <div id="supply-chain-confirm-error" aria-live="polite"></div>
+        </form>
+      </dialog>
+      <dialog class="trust-dialog" id="override-allow-dialog">
+        <form id="override-allow-form">
+          <h3>Confirm permanent package allow</h3>
+          <p class="error" id="override-allow-blast"></p>
+          <div class="dialog-actions">
+            <button type="button" id="override-allow-cancel">Cancel</button>
+            <button type="submit">Confirm allow</button>
+          </div>
+          <div id="override-allow-error" aria-live="polite"></div>
+        </form>
+      </dialog>
+    </section>
+
+    <!-- === INSTALL ATTEMPTS === -->
+    <section class="pane" data-pane="installs">
+      <div class="pane-toolbar"><h2 style="margin:0">Install attempts</h2><div class="spacer"></div><button class="export-btn" data-export="installs" data-fmt="json">↓ JSON</button><button class="export-btn" data-export="installs" data-fmt="csv">↓ CSV</button></div>
+      <p class="lede">Pre-install gate decisions only. The hook runs before execution, so resolved versions and actual install outcomes are not observed. Historical log rows have no project path.</p>
+      <div class="panel">
+        <label for="install-project-filter">Project</label>
+        <select id="install-project-filter"><option value="">All projects</option></select>
+      </div>
+      <div class="cards" id="install-cards"><div class="loading">loading…</div></div>
+      <div class="panel">
+        <div class="panel-head"><h3>Recent attempts</h3><span class="panel-meta">up to 100 rows</span></div>
+        <div id="install-attempts"><div class="loading">loading…</div></div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -395,6 +580,7 @@ const fmtNum = (n) => {
   return String(n);
 };
 const fmtPct = (p) => (p == null ? "—" : p.toFixed(1) + "%");
+const fmtUsd = (amount) => amount == null ? "—" : "$" + Number(amount).toFixed(2);
 const fmtMs  = (ms) => {
   if (ms == null) return "—";
   if (ms < 1000) return ms + "ms";
@@ -409,6 +595,19 @@ async function fetchJSON(path) {
   const r = await fetch(path);
   if (!r.ok) throw new Error(path + " → HTTP " + r.status);
   return r.json();
+}
+
+async function sendJSON(path, method, body) {
+  const response = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) {
+    const message = await response.text();
+    throw new Error(message || `${method} ${path} → HTTP ${response.status}`);
+  }
+  return response.json();
 }
 
 function renderError(el, e) {
@@ -465,6 +664,9 @@ const csvShape = {
     error_message: r.error_message, fallback_succeeded: r.fallback_succeeded,
   })),
   bounds: (d) => d.boundaries || [],
+  security: (d) => d.supply_chain?.top_blocked_packages || [],
+  installs: (d) => d.attempts || [],
+  cost: (d) => d.by_command || [],
 };
 
 function exportPane(name, fmt) {
@@ -487,6 +689,190 @@ function exportPane(name, fmt) {
 document.addEventListener("click", (e) => {
   const btn = e.target.closest(".export-btn");
   if (btn) exportPane(btn.dataset.export, btn.dataset.fmt);
+  const trustBtn = e.target.closest("[data-trust-host]");
+  if (trustBtn) {
+    document.getElementById("trust-host").value = trustBtn.dataset.trustHost;
+    document.getElementById("trust-rule").value = trustBtn.dataset.trustRule;
+    document.getElementById("trust-scope").value = "project";
+    document.getElementById("trust-blast-radius").textContent =
+      `This will allow commands matching ${trustBtn.dataset.trustRule} for any path on ${trustBtn.dataset.trustHost} in the selected scope. The host-wide pattern is broad.`;
+    document.getElementById("trust-add-error").textContent = "";
+    document.getElementById("trust-dialog").showModal();
+  }
+  const revokeBtn = e.target.closest("[data-trust-revoke]");
+  if (revokeBtn && confirm(`Revoke trust grant ${revokeBtn.dataset.trustRevoke}? Matching commands may be blocked again.`)) {
+    sendJSON(`/api/security/trust/${encodeURIComponent(revokeBtn.dataset.trustRevoke)}`, "DELETE")
+      .then(() => loaders.security())
+      .catch(error => alert(`Could not revoke trust grant: ${error.message}`));
+  }
+
+  const reset = e.target.closest("[data-reset-ecosystem]");
+  if (reset && supplyChainEditor) {
+    const name = reset.dataset.resetEcosystem;
+    const defaults = supplyChainEditor.defaults[name];
+    document.getElementById(`${name}-cooldown`).value = defaults.cooldown_days;
+    document.getElementById(`${name}-severity`).value = defaults.block_severity;
+    document.getElementById(`${name}-editable`).checked = defaults.allow_editable;
+    invalidateSupplyChainPreview();
+  }
+  const allowAlways = e.target.closest("[data-allow-always]");
+  if (allowAlways) {
+    pendingAllowPattern = allowAlways.dataset.allowAlways;
+    document.getElementById("override-allow-blast").textContent =
+      `This allows every version of ${pendingAllowPattern} from now on, across all projects.`;
+    document.getElementById("override-allow-error").textContent = "";
+    document.getElementById("override-allow-dialog").showModal();
+  }
+  const denyAlways = e.target.closest("[data-deny-always]");
+  if (denyAlways) {
+    sendJSON("/api/supply-chain/overrides", "POST", {
+      kind: "deny", glob: denyAlways.dataset.denyAlways, confirmed: false,
+    }).then(() => loaders["supply-chain"]())
+      .catch(error => {
+        document.getElementById("supply-chain-error").innerHTML =
+          `<div class="error">${escapeHtml(error.message)}</div>`;
+      });
+  }
+  const ignore = e.target.closest("[data-ignore-suggestion]");
+  if (ignore && supplyChainEditor) {
+    supplyChainEditor.ignored.add(ignore.dataset.ignoreSuggestion);
+    renderSupplyChainSuggestions(supplyChainEditor.suggestions);
+  }
+  const removeOverride = e.target.closest("[data-override-id]");
+  if (removeOverride && confirm(`Revoke ${removeOverride.dataset.overrideKind} override ${removeOverride.dataset.overridePattern}?`)) {
+    const needsConfirmation = removeOverride.dataset.overrideKind === "deny";
+    const suffix = needsConfirmation ? "?confirmed=true" : "";
+    sendJSON(`/api/supply-chain/overrides/${removeOverride.dataset.overrideId}${suffix}`, "DELETE")
+      .then(() => loaders["supply-chain"]())
+      .catch(error => {
+        document.getElementById("supply-chain-error").innerHTML =
+          `<div class="error">${escapeHtml(error.message)}</div>`;
+      });
+  }
+  const revertAction = e.target.closest("[data-revert-action]");
+  if (revertAction && supplyChainEditor) {
+    const action = supplyChainEditor.actions[Number(revertAction.dataset.revertAction)];
+    const previousConfig = action?.payload?.before;
+    if (!previousConfig || typeof previousConfig !== "object" || Array.isArray(previousConfig)) {
+      document.getElementById("supply-chain-error").innerHTML =
+        `<div class="error">This audit entry does not contain a reversible config snapshot.</div>`;
+      return;
+    }
+    sendJSON("/api/supply-chain/config/preview", "POST", {
+      config: previousConfig, expected_revision: supplyChainEditor.revision, confirmed: false,
+    }).then(preview => {
+      supplyChainEditor.preview = {
+        config: previousConfig, revision: preview.revision,
+        requiresConfirmation: preview.requires_confirmation, blastRadius: preview.blast_radius || [],
+      };
+      document.getElementById("supply-chain-diff").textContent = preview.diff;
+      document.getElementById("supply-chain-save").disabled = false;
+      document.getElementById("supply-chain-error").textContent =
+        "Reverting restores the config snapshot from before this action; review the diff for later changes it may also undo.";
+      document.getElementById("supply-chain-diff").scrollIntoView({ behavior: "smooth", block: "center" });
+    }).catch(error => {
+      document.getElementById("supply-chain-error").innerHTML =
+        `<div class="error">${escapeHtml(error.message)}</div>`;
+    });
+  }
+});
+
+document.getElementById("trust-scope").addEventListener("change", (e) => {
+  const host = document.getElementById("trust-host").value;
+  const rule = document.getElementById("trust-rule").value;
+  const scope = e.target.value === "user" ? "every project for this user" : "this project";
+  document.getElementById("trust-blast-radius").textContent =
+    `This will allow commands matching ${rule} for any path on ${host} in ${scope}. The host-wide pattern is broad.`;
+});
+document.getElementById("trust-cancel").addEventListener("click", () => {
+  document.getElementById("trust-dialog").close();
+});
+document.getElementById("trust-add-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.getElementById("trust-confirm");
+  const errorEl = document.getElementById("trust-add-error");
+  button.disabled = true;
+  errorEl.textContent = "";
+  try {
+    await sendJSON("/api/security/trust", "POST", {
+      host: document.getElementById("trust-host").value,
+      scope: document.getElementById("trust-scope").value,
+      rule_id: document.getElementById("trust-rule").value,
+      confirmed: true,
+    });
+    document.getElementById("trust-dialog").close();
+    await loaders.security();
+  } catch (error) {
+    errorEl.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.addEventListener("input", (event) => {
+  if (event.target.closest("#supply-chain-settings")) invalidateSupplyChainPreview();
+});
+document.addEventListener("change", (event) => {
+  if (event.target.closest("#supply-chain-settings")) invalidateSupplyChainPreview();
+});
+document.getElementById("supply-chain-preview").addEventListener("click", async () => {
+  if (!supplyChainEditor) return;
+  const button = document.getElementById("supply-chain-preview");
+  button.disabled = true;
+  const errorEl = document.getElementById("supply-chain-error");
+  errorEl.textContent = "";
+  try {
+    const config = readSupplyChainForm();
+    const preview = await sendJSON("/api/supply-chain/config/preview", "POST", {
+      config, expected_revision: supplyChainEditor.revision, confirmed: false,
+    });
+    supplyChainEditor.preview = {
+      config, revision: preview.revision, requiresConfirmation: preview.requires_confirmation,
+      blastRadius: preview.blast_radius || [],
+    };
+    document.getElementById("supply-chain-diff").textContent = preview.diff;
+    document.getElementById("supply-chain-save").disabled = false;
+  } catch (error) {
+    errorEl.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
+  } finally {
+    button.disabled = false;
+  }
+});
+document.getElementById("supply-chain-save").addEventListener("click", () => {
+  const preview = supplyChainEditor?.preview;
+  if (!preview) return;
+  if (!preview.requiresConfirmation) {
+    saveSupplyChainConfig(false);
+    return;
+  }
+  document.getElementById("supply-chain-blast-radius").innerHTML =
+    preview.blastRadius.map(reason => `<li>${escapeHtml(reason)}</li>`).join("");
+  document.getElementById("supply-chain-confirm-error").textContent = "";
+  document.getElementById("supply-chain-confirm-dialog").showModal();
+});
+document.getElementById("supply-chain-confirm-cancel").addEventListener("click", () => {
+  document.getElementById("supply-chain-confirm-dialog").close();
+});
+document.getElementById("supply-chain-confirm-form").addEventListener("submit", event => {
+  event.preventDefault();
+  saveSupplyChainConfig(true);
+});
+document.getElementById("override-allow-cancel").addEventListener("click", () => {
+  document.getElementById("override-allow-dialog").close();
+});
+document.getElementById("override-allow-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  try {
+    await sendJSON("/api/supply-chain/overrides", "POST", {
+      kind: "allow", glob: pendingAllowPattern, confirmed: true,
+    });
+    document.getElementById("override-allow-dialog").close();
+    pendingAllowPattern = null;
+    await loaders["supply-chain"]();
+  } catch (error) {
+    document.getElementById("override-allow-error").innerHTML =
+      `<div class="error">${escapeHtml(error.message)}</div>`;
+  }
 });
 
 // === auto-refresh — only the active pane, only while tab is visible ===
@@ -534,6 +920,114 @@ function activate(name) {
 }
 
 navItems.forEach(n => n.addEventListener("click", () => activate(n.dataset.pane)));
+
+let supplyChainEditor = null;
+let pendingSupplyChainSave = null;
+let pendingAllowPattern = null;
+
+function readSupplyChainForm() {
+  const config = JSON.parse(JSON.stringify(supplyChainEditor.config));
+  config.supply_chain.enabled = document.getElementById("supply-chain-enabled").checked;
+  for (const ecosystem of ["npm", "pypi"]) {
+    config[ecosystem].cooldown_days = Number(document.getElementById(`${ecosystem}-cooldown`).value);
+    config[ecosystem].block_severity = document.getElementById(`${ecosystem}-severity`).value;
+    config[ecosystem].allow_editable = document.getElementById(`${ecosystem}-editable`).checked;
+  }
+  return config;
+}
+
+function invalidateSupplyChainPreview() {
+  if (!supplyChainEditor) return;
+  supplyChainEditor.dirty = true;
+  supplyChainEditor.preview = null;
+  document.getElementById("supply-chain-save").disabled = true;
+  document.getElementById("supply-chain-diff").textContent =
+    "Settings changed. Preview the generated TOML before saving.";
+}
+
+function renderSupplyChainSettings() {
+  const { config, defaults } = supplyChainEditor;
+  const ecosystems = ["npm", "pypi"].map(name => `
+    <div class="card">
+      <h3>${name === "npm" ? "npm" : "PyPI"}</h3>
+      <label for="${name}-cooldown">Cooldown days</label>
+      <input id="${name}-cooldown" type="number" min="0" max="3650" value="${escapeHtml(config[name].cooldown_days)}">
+      <p class="supply-chain-help">Minimum days since publish before auto-allow. Defends against fresh-release malware. Default: ${defaults[name].cooldown_days} days.</p>
+      <label for="${name}-severity">Block severity</label>
+      <select id="${name}-severity">
+        ${["LOW", "MEDIUM", "HIGH", "CRITICAL"].map(severity => `<option value="${severity}" ${config[name].block_severity === severity ? "selected" : ""}>${severity}</option>`).join("")}
+      </select>
+      <p class="supply-chain-help">OSV findings at or above this severity block the install. Lower values are stricter. Default: ${escapeHtml(defaults[name].block_severity)}.</p>
+      <p class="supply-chain-help">LOW blocks all findings; MEDIUM blocks medium and above; HIGH blocks high and critical; CRITICAL blocks critical findings only.</p>
+      <label><input id="${name}-editable" type="checkbox" ${config[name].allow_editable ? "checked" : ""}> Allow editable/path installs</label>
+      <p class="supply-chain-help">Editable sources cannot be vetted like registry releases. Default: ${defaults[name].allow_editable ? "allowed" : "blocked"}.</p>
+      <button type="button" data-reset-ecosystem="${name}">Reset to defaults</button>
+    </div>
+  `).join("");
+  document.getElementById("supply-chain-settings").innerHTML = `
+    <div class="panel">
+      <label><input id="supply-chain-enabled" type="checkbox" ${config.supply_chain.enabled ? "checked" : ""}> Enable supply-chain checks</label>
+      <p class="supply-chain-help">When disabled, install commands are not checked. Turning this off requires explicit confirmation.</p>
+    </div>
+    <div class="supply-chain-grid">${ecosystems}</div>`;
+}
+
+function renderSupplyChainOverrides(overrides) {
+  const renderKind = (kind, title) => {
+    const rows = overrides.filter(item => item.kind === kind).map(item => `
+      <tr>
+        <td>${escapeHtml(item.pattern)}</td>
+        <td>${escapeHtml(item.added_at || "Before dashboard audit")}</td>
+        <td class="num">${fmtNum(item.blocked_attempts_7d)}</td>
+        <td><button type="button" data-override-id="${escapeHtml(item.id)}" data-override-kind="${kind}" data-override-pattern="${escapeHtml(item.pattern)}">Revoke</button></td>
+      </tr>
+    `).join("");
+    return `<h4>${title}</h4>${rows
+      ? `<table><thead><tr><th>Glob</th><th>Added</th><th class="num">Blocks, 7d</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="empty">No ${kind === "allow" ? "always-allow" : "always-deny"} overrides.</div>`}`;
+  };
+  document.getElementById("supply-chain-overrides").innerHTML =
+    renderKind("allow", "Always allow") + renderKind("deny", "Always deny");
+}
+
+function renderSupplyChainSuggestions(suggestions) {
+  const visible = suggestions.filter(item => !supplyChainEditor.ignored.has(`${item.ecosystem}:${item.package}`));
+  const rows = visible.map(item => {
+    const name = `${item.ecosystem}:${item.package}`;
+    const state = item.already_allowed ? "Already always allowed" : item.already_denied ? "Already always denied" : "";
+    return `<div class="card suggestion" data-suggestion="${escapeHtml(name)}">
+      <p class="label">${escapeHtml(item.ecosystem)} · blocked ${fmtNum(item.blocked_attempts)} times in 7 days</p>
+      <p><strong>${escapeHtml(item.package)}</strong></p>
+      <p class="supply-chain-help">Last blocked: ${escapeHtml(item.last_blocked_at)} ${state ? `· ${escapeHtml(state)}` : ""}</p>
+      <button type="button" disabled title="A past install cannot be approved retroactively">Allow once</button>
+      <button type="button" data-allow-always="${escapeHtml(item.package)}" ${item.already_allowed ? "disabled" : ""}>Allow always</button>
+      <button type="button" data-deny-always="${escapeHtml(item.package)}" ${item.already_denied ? "disabled" : ""}>Block always</button>
+      <button type="button" data-ignore-suggestion="${escapeHtml(name)}">Ignore</button>
+      <p class="supply-chain-help">One-time approval is only available during a live install prompt.</p>
+    </div>`;
+  }).join("");
+  document.getElementById("supply-chain-suggestions").innerHTML = rows || `<div class="empty">No blocked packages in the last 7 days.</div>`;
+}
+
+async function saveSupplyChainConfig(confirmed) {
+  const preview = supplyChainEditor?.preview;
+  if (!preview) return;
+  const errorEl = document.getElementById("supply-chain-error");
+  errorEl.textContent = "";
+  try {
+    await sendJSON("/api/supply-chain/config", "PUT", {
+      config: preview.config,
+      expected_revision: preview.revision,
+      confirmed,
+    });
+    document.getElementById("supply-chain-confirm-dialog").close();
+    supplyChainEditor.dirty = false;
+    supplyChainEditor.preview = null;
+    await loaders["supply-chain"]();
+  } catch (error) {
+    errorEl.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
+  }
+}
 
 // === loaders ===
 const loaders = {
@@ -763,6 +1257,259 @@ const loaders = {
       `).join("");
     } catch (e) { renderError(body, e); }
   },
+
+  security: async () => {
+    const cards = document.getElementById("security-cards");
+    const packages = document.getElementById("security-packages");
+    const rules = document.getElementById("security-rules");
+    const actions = document.getElementById("security-actions");
+    const recent = document.getElementById("security-recent");
+    const blocks = document.getElementById("security-blocks");
+    const trust = document.getElementById("security-trust");
+    const trustAudit = document.getElementById("security-trust-audit");
+    try {
+      const [gate, supply_chain, trustData] = await Promise.all([
+        fetchJSON("/api/security/gate"),
+        fetchJSON("/api/security/supply-chain"),
+        fetchJSON("/api/security/trust").catch(error => ({
+          available: false, error: error.message, grants: [], recent_actions: [],
+        })),
+      ]);
+      const data = { gate, supply_chain, trust: trustData };
+      lastData.security = data;
+      cards.innerHTML = `
+        <div class="card">
+          <p class="label">Tirith block actions</p>
+          <p class="value">${fmtNum(gate.block_count)}</p>
+          <p class="sub">${fmtPct(gate.block_rate_pct)} of recorded downgrade events</p>
+        </div>
+        <div class="card">
+          <p class="label">Supply-chain blocked</p>
+          <p class="value purple">${fmtNum(supply_chain.counts.block)}</p>
+          <p class="sub">${fmtPct(supply_chain.block_rate_pct)} of recorded decisions</p>
+        </div>
+        <div class="card">
+          <p class="label">Supply-chain allowed</p>
+          <p class="value green">${fmtNum(supply_chain.counts.allow)}</p>
+          <p class="sub">${fmtNum(supply_chain.counts.skip)} skips recorded · current logger omits routine skips</p>
+        </div>
+      `;
+
+      const packageRows = (supply_chain.top_blocked_packages || []).map(p => `
+        <tr><td>${escapeHtml(p.package)}</td><td>${escapeHtml(p.ecosystem)}</td><td class="num">${fmtNum(p.count)}</td></tr>
+      `).join("");
+      packages.innerHTML = packageRows
+        ? `<table><thead><tr><th>Package</th><th>Ecosystem</th><th class="num">Blocks</th></tr></thead><tbody>${packageRows}</tbody></table>`
+        : `<div class="empty">No blocked packages recorded.</div>`;
+
+      const ruleRows = (gate.by_rule_id || []).map(r => `
+        <tr><td>${escapeHtml(r.name)}</td><td class="num">${fmtNum(r.count)}</td></tr>
+      `).join("");
+      rules.innerHTML = ruleRows
+        ? `<table><thead><tr><th>Rule</th><th class="num">Events</th></tr></thead><tbody>${ruleRows}</tbody></table>`
+        : `<div class="empty">No Tirith rule events recorded.</div>`;
+
+      const actionRows = (gate.by_action || []).map(a => `
+        <tr><td>${escapeHtml(a.name)}</td><td class="num">${fmtNum(a.count)}</td></tr>
+      `).join("");
+      actions.innerHTML = actionRows
+        ? `<table><thead><tr><th>Action</th><th class="num">Events</th></tr></thead><tbody>${actionRows}</tbody></table>`
+        : `<div class="empty">No Tirith action events recorded.</div>`;
+
+      const gateRows = (gate.recent || []).map(e => `
+        <tr><td>${escapeHtml(e.timestamp)}</td><td><span class="pill">${escapeHtml(e.action)}</span></td><td>${escapeHtml(e.rule_ids.join(", ") || "—")}</td><td>${(e.trust_suggestions || []).map(s => `<button type="button" data-trust-host="${escapeHtml(s.host)}" data-trust-rule="${escapeHtml(s.rule_id)}">Trust this rule</button>`).join(" ") || "—"}</td></tr>
+      `).join("");
+      recent.innerHTML = gateRows
+        ? `<table><thead><tr><th>When</th><th>Action</th><th>Rules</th><th>Suggested action</th></tr></thead><tbody>${gateRows}</tbody></table>`
+        : `<div class="empty">No Tirith downgrade events recorded.</div>`;
+
+      const grantRows = (trustData.grants || []).map(grant => `
+        <tr><td>${escapeHtml(grant.pattern)}</td><td>${escapeHtml(grant.scope)}</td><td>${escapeHtml(grant.rule_id || "All rules")}</td><td>${escapeHtml(grant.expires_at || "No expiry reported")}</td><td><button type="button" data-trust-revoke="${escapeHtml(grant.id)}">Revoke</button></td></tr>
+      `).join("");
+      trust.innerHTML = `${trustData.available ? "" : `<div class="error">Tirith trust list unavailable: ${escapeHtml(trustData.error || "unknown error")}</div>`}${grantRows
+        ? `<table><thead><tr><th>Pattern</th><th>Scope</th><th>Rule</th><th>Expiry</th><th>Action</th></tr></thead><tbody>${grantRows}</tbody></table>`
+        : `<div class="empty">No trust grants reported.</div>`}`;
+      const auditRows = (trustData.recent_actions || []).map(entry => `
+        <tr><td>${escapeHtml(entry.timestamp)}</td><td>${escapeHtml(entry.action)}</td><td>${escapeHtml(JSON.stringify(entry.payload))}</td><td>${escapeHtml(entry.result)}</td></tr>
+      `).join("");
+      trustAudit.innerHTML = auditRows
+        ? `<table><thead><tr><th>When</th><th>Action</th><th>Payload</th><th>Result</th></tr></thead><tbody>${auditRows}</tbody></table>`
+        : `<div class="empty">No dashboard trust changes recorded.</div>`;
+
+      const blockRows = (supply_chain.recent_blocks || []).map(e => `
+        <tr><td>${escapeHtml(e.timestamp)}</td><td>${escapeHtml(e.packages.map(p => p.package).join(", ") || "—")}</td></tr>
+      `).join("");
+      blocks.innerHTML = blockRows
+        ? `<table><thead><tr><th>When</th><th>Packages</th></tr></thead><tbody>${blockRows}</tbody></table>`
+        : `<div class="empty">No supply-chain blocks recorded.</div>`;
+    } catch (e) {
+      renderError(cards, e);
+      for (const el of [packages, rules, actions, recent, blocks, trust, trustAudit]) renderError(el, e);
+    }
+  },
+
+  "supply-chain": async () => {
+    if (supplyChainEditor?.dirty) return;
+    const errorEl = document.getElementById("supply-chain-error");
+    try {
+      const [current, defaults, suggestions, actions] = await Promise.all([
+        fetchJSON("/api/supply-chain/config"),
+        fetchJSON("/api/supply-chain/defaults"),
+        fetchJSON("/api/supply-chain/suggestions"),
+        fetchJSON("/api/supply-chain/actions"),
+      ]);
+      supplyChainEditor = {
+        config: current.config,
+        defaults,
+        revision: current.revision,
+        rawToml: current.raw_toml,
+        overrides: current.overrides,
+        suggestions: suggestions.suggestions || [],
+        actions: actions.actions || [],
+        dirty: false,
+        preview: null,
+        ignored: supplyChainEditor?.ignored || new Set(),
+      };
+      lastData.supplyChain = { ...current, suggestions, actions };
+      errorEl.textContent = "";
+      renderSupplyChainSettings();
+      renderSupplyChainOverrides(current.overrides || []);
+      renderSupplyChainSuggestions(supplyChainEditor.suggestions);
+      document.getElementById("supply-chain-raw").textContent = current.raw_toml;
+      const auditRows = supplyChainEditor.actions.map((action, index) => {
+        const canRevert = action.result === "succeeded"
+          && action.payload?.before && typeof action.payload.before === "object"
+          && !Array.isArray(action.payload.before);
+        return `
+          <tr><td>${escapeHtml(action.timestamp)}</td><td>${escapeHtml(action.action)}</td><td>${escapeHtml(action.who)}</td><td>${escapeHtml(action.result)}</td><td>${escapeHtml(JSON.stringify(action.payload))}</td><td>${canRevert ? `<button type="button" data-revert-action="${index}">Revert</button>` : ""}</td></tr>
+        `;
+      }).join("");
+      document.getElementById("supply-chain-audit").innerHTML = auditRows
+        ? `<table><thead><tr><th>When</th><th>Action</th><th>Who</th><th>Result</th><th>Payload</th><th>Undo</th></tr></thead><tbody>${auditRows}</tbody></table>`
+        : `<div class="empty">No config changes recorded.</div>`;
+    } catch (error) {
+      errorEl.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
+    }
+  },
+
+  installs: async () => {
+    const filter = document.getElementById("install-project-filter");
+    const cards = document.getElementById("install-cards");
+    const table = document.getElementById("install-attempts");
+    try {
+      const query = new URLSearchParams({ limit: "100" });
+      if (filter.value) query.set("project", filter.value);
+      const data = await fetchJSON(`/api/installs?${query}`);
+      lastData.installs = data;
+      const selected = filter.value;
+      filter.innerHTML = `<option value="">All projects</option>` + data.projects.map(p => `
+        <option value="${escapeHtml(p.project_path)}">${escapeHtml(p.project_path)} (${fmtNum(p.total_attempts)})</option>
+      `).join("");
+      filter.value = selected;
+      filter.onchange = () => loaders.installs();
+
+      cards.innerHTML = `
+        <div class="card">
+          <p class="label">Install attempts</p>
+          <p class="value">${fmtNum(data.total_attempts)}</p>
+          <p class="sub">project-filtered total</p>
+        </div>
+        <div class="card">
+          <p class="label">Blocked attempts</p>
+          <p class="value purple">${fmtNum(data.blocked_attempts)}</p>
+          <p class="sub">${fmtPct(data.block_rate_pct)} of recorded attempts</p>
+        </div>
+      `;
+
+      const rows = (data.attempts || []).map(a => `
+        <tr>
+          <td>${escapeHtml(a.ts)}</td>
+          <td>${escapeHtml(a.project_path || "Unknown / historical")}</td>
+          <td>${escapeHtml(a.package)}</td>
+          <td>${escapeHtml(a.ecosystem)}</td>
+          <td>${escapeHtml(a.version_spec || "—")}</td>
+          <td>${escapeHtml(a.resolved_version || "Not observed")}</td>
+          <td><span class="pill">${escapeHtml(a.verdict)}</span></td>
+          <td>${escapeHtml((a.finding_ids || []).join(", ") || "—")}</td>
+        </tr>
+      `).join("");
+      table.innerHTML = rows
+        ? `<table><thead><tr><th>When</th><th>Project</th><th>Package</th><th>Ecosystem</th><th>Requested</th><th>Resolved</th><th>Verdict</th><th>Findings</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="empty">No install attempts recorded.</div>`;
+    } catch (e) {
+      renderError(cards, e);
+      renderError(table, e);
+    }
+  },
+
+  cost: async () => {
+    const tier = document.getElementById("economics-tier").value;
+    const input = document.getElementById("economics-custom-input");
+    const output = document.getElementById("economics-custom-output");
+    const cards = document.getElementById("economics-cards");
+    const commands = document.getElementById("economics-commands");
+    const spark = document.getElementById("economics-spark");
+    try {
+      const query = new URLSearchParams({ tier, period: "30d" });
+      if (tier === "custom") {
+        if (!input.value || !output.value) throw new Error("Enter both custom prices per million tokens.");
+        query.set("input_price_per_mtok", input.value);
+        query.set("output_price_per_mtok", output.value);
+      }
+      const data = await fetchJSON(`/api/economics?${query}`);
+      lastData.cost = data;
+      document.getElementById("economics-rate").textContent =
+        `Input $${data.input_price_per_mtok} · Output $${data.output_price_per_mtok} / MTok`;
+
+      cards.innerHTML = `
+        <div class="card">
+          <p class="label">Lifetime saved</p>
+          <p class="value green">${fmtUsd(data.lifetime_dollars_saved)}</p>
+          <p class="sub">${fmtNum(data.lifetime_tokens_saved)} tokens · ${escapeHtml(data.tier)}</p>
+        </div>
+        <div class="card">
+          <p class="label">Last 30 days</p>
+          <p class="value">${fmtUsd(data.dollars_saved)}</p>
+          <p class="sub">${fmtNum(data.tokens_saved)} tokens saved</p>
+        </div>
+        <div class="card">
+          <p class="label">Average per day</p>
+          <p class="value purple">${fmtUsd(data.average_daily_dollars_saved)}</p>
+          <p class="sub">last 30 calendar days</p>
+        </div>
+      `;
+
+      const days = data.by_day || [];
+      if (!days.length) {
+        spark.innerHTML = "";
+        document.getElementById("economics-range").textContent = "no daily data";
+      } else {
+        const W = 1000, H = 140, PAD = 6;
+        const max = Math.max(...days.map(d => d.dollars), 0.01);
+        const slot = (W - PAD * 2) / days.length;
+        const bars = days.map((d, i) => {
+          const height = Math.max((d.dollars / max) * (H - PAD * 2), 1);
+          const x = PAD + i * slot + slot * 0.15;
+          return `<rect x="${x.toFixed(1)}" y="${(H - PAD - height).toFixed(1)}" width="${(slot * 0.7).toFixed(1)}" height="${height.toFixed(1)}" rx="2" fill="#39ff14"><title>${escapeHtml(d.date)}: ${fmtUsd(d.dollars)}</title></rect>`;
+        }).join("");
+        spark.setAttribute("viewBox", `0 0 ${W} ${H}`);
+        spark.innerHTML = bars;
+        document.getElementById("economics-range").textContent =
+          `${days[0].date} → ${days[days.length - 1].date}`;
+      }
+
+      const rows = (data.by_command || []).map(c => `
+        <tr><td>${escapeHtml(c.cmd)}</td><td class="num">${fmtNum(c.saved)}</td><td class="num">${fmtUsd(c.dollars)}</td></tr>
+      `).join("");
+      commands.innerHTML = rows
+        ? `<table><thead><tr><th>Command</th><th class="num">Tokens saved</th><th class="num">Dollars saved</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="empty">No command savings recorded in the last 30 days.</div>`;
+    } catch (e) {
+      renderError(cards, e);
+      renderError(commands, e);
+      spark.innerHTML = "";
+    }
+  },
 };
 
 // Boot — restore last-viewed pane (polish bundle) and wire one-off listeners.
@@ -777,6 +1524,20 @@ const loaders = {
       if (loaded.has("byday")) loaders.byday();
     });
   }
+  const tierPicker = document.getElementById("economics-tier");
+  const customInput = document.getElementById("economics-custom-input");
+  const customOutput = document.getElementById("economics-custom-output");
+  const customLabel = document.getElementById("economics-custom-label");
+  const refreshEconomics = () => {
+    const custom = tierPicker.value === "custom";
+    customInput.hidden = !custom;
+    customOutput.hidden = !custom;
+    customLabel.hidden = !custom;
+    if (loaded.has("cost")) loaders.cost();
+  };
+  tierPicker.addEventListener("change", refreshEconomics);
+  customInput.addEventListener("change", refreshEconomics);
+  customOutput.addEventListener("change", refreshEconomics);
   // Pause auto-refresh on hidden tabs (timer self-defers via document.hidden).
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && currentPane) {

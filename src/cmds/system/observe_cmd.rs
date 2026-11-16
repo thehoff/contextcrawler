@@ -60,6 +60,24 @@ pub fn run(tool: &str, command: &str, is_error: bool) -> Result<()> {
             &output,
         );
     }
+    if super::observe_diagnostics::enabled() {
+        let (input_grep, output_grep) = if tool.trim().eq_ignore_ascii_case("grep") {
+            (
+                grep_diagnostic_counts(&input),
+                grep_diagnostic_counts(&output),
+            )
+        } else {
+            (None, None)
+        };
+        super::observe_diagnostics::record(
+            tool,
+            &input,
+            &output,
+            is_error,
+            input_grep,
+            output_grep,
+        );
+    }
     print!("{output}");
     Ok(())
 }
@@ -93,6 +111,49 @@ fn ledger_label(tool: &str, command: &str) -> String {
     } else {
         format!("{tool} {cmd}")
     }
+}
+
+fn grep_diagnostic_counts(text: &str) -> Option<(usize, usize)> {
+    use std::collections::HashSet;
+
+    let mut matches = 0usize;
+    let mut omp_groups = 0usize;
+    let mut omp_group_has_match = false;
+    let mut files = HashSet::new();
+
+    for line in text.lines() {
+        if is_grep_header(line) {
+            if omp_group_has_match {
+                omp_groups += 1;
+                omp_group_has_match = false;
+            }
+            continue;
+        }
+        if parse_star_match(line).is_some() {
+            matches += 1;
+            omp_group_has_match = true;
+            continue;
+        }
+
+        let mut parts = line.splitn(3, ':');
+        let (Some(file), Some(line_number), Some(_)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if line_number.parse::<u32>().is_ok() && (file.contains('/') || file.contains('.')) {
+            matches += 1;
+            files.insert(file);
+        }
+    }
+    if omp_group_has_match {
+        omp_groups += 1;
+    }
+    if matches == 0 {
+        return None;
+    }
+
+    let groups = files.len().max(omp_groups).max(1);
+    Some((matches, groups))
 }
 
 /// Pipe auto-detect. Used for bash output the rewrite missed, and for a

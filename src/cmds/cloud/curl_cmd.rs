@@ -109,6 +109,16 @@ fn filter_curl_output(raw: &str, is_tty: bool) -> FilterResult<'_> {
         // generic passthrough/truncation path so the user still sees the body.
     }
 
+    // NDJSON records are independent top-level JSON values, so the document
+    // minifier below cannot parse the response as a whole. Compact only when
+    // every non-empty line is valid JSON and there are multiple records.
+    if let Some(minified) = minify_ndjson(raw) {
+        return FilterResult {
+            content: Cow::Owned(minified),
+            tee_hint: None,
+        };
+    }
+
     // Heuristic: looks like a top-level JSON document. Numbers / booleans / null
     // are always under MAX_RESPONSE_SIZE so they don't need detection here.
     let looks_like_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
@@ -227,6 +237,43 @@ fn minify_json(raw: &str) -> Option<String> {
     }
 }
 
+/// Losslessly minify a newline-delimited JSON response.
+///
+/// Blank lines and line endings are kept byte-for-byte. A response is
+/// considered NDJSON only when it contains at least two non-empty lines and
+/// every such line is a valid JSON value; otherwise callers pass it through.
+fn minify_ndjson(raw: &str) -> Option<String> {
+    let mut records = 0usize;
+    let mut out = String::with_capacity(raw.len());
+
+    for line in raw.split_inclusive('\n') {
+        let (record, ending) = if let Some(without_lf) = line.strip_suffix('\n') {
+            if let Some(without_cr) = without_lf.strip_suffix('\r') {
+                (without_cr, "\r\n")
+            } else {
+                (without_lf, "\n")
+            }
+        } else {
+            (line, "")
+        };
+
+        if record.trim().is_empty() {
+            out.push_str(line);
+            continue;
+        }
+
+        let trimmed = record.trim();
+        if serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_err() {
+            return None;
+        }
+        records += 1;
+        out.push_str(&minify_json(record).unwrap_or_else(|| record.to_string()));
+        out.push_str(ending);
+    }
+
+    (records >= 2 && out.len() < raw.len()).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +350,63 @@ mod tests {
         let raw_val: serde_json::Value = serde_json::from_str(raw).unwrap();
         let out_val: serde_json::Value = serde_json::from_str(&result.content).unwrap();
         assert_eq!(raw_val, out_val, "minify is lossless");
+    }
+
+    #[test]
+    fn test_filter_curl_real_ndjson_fixture_savings_and_record_identity() {
+        let raw = include_str!("../../../tests/fixtures/curl/ndjson_pretty.jsonl");
+        let result = filter_curl_output(raw, false);
+        assert!(result.content.len() < raw.len());
+        assert!(
+            result.content.len() * 10 < raw.len() * 6,
+            "fixture should demonstrate at least 40% byte savings"
+        );
+        assert_eq!(
+            result.content.matches('\n').count(),
+            raw.matches('\n').count()
+        );
+
+        let raw_records: Vec<serde_json::Value> = raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("fixture record must be valid JSON"))
+            .collect();
+        let filtered_records: Vec<serde_json::Value> = result
+            .content
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str(line).expect("compacted record must remain valid JSON")
+            })
+            .collect();
+        assert_eq!(filtered_records, raw_records);
+        assert!(result.tee_hint.is_none());
+    }
+
+    #[test]
+    fn test_filter_curl_ndjson_preserves_blank_lines_and_crlf() {
+        let raw = "{\"a\": 1}\r\n\r\n{\"b\": 2}\r\n";
+        assert_eq!(
+            minify_ndjson(raw).as_deref(),
+            Some("{\"a\":1}\r\n\r\n{\"b\":2}\r\n")
+        );
+    }
+
+    #[test]
+    fn test_filter_curl_non_ndjson_falls_back_unchanged() {
+        let single_document = "{\n  \"only\": \"one record\"\n}\n";
+        assert_eq!(
+            &*filter_curl_output(single_document, false).content,
+            "{\"only\":\"one record\"}"
+        );
+
+        for raw in [
+            "{\"valid\":1}\nnot-json\n",
+            "plain text\nstill plain text\n",
+        ] {
+            let result = filter_curl_output(raw, false);
+            assert_eq!(&*result.content, raw.trim());
+        }
     }
 
     #[test]
