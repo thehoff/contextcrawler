@@ -91,4 +91,4 @@ before publication. Wire this into the release workflow.
 - [ ] Plan to reduce non-regex unwraps by ~50/release. First targets: hot paths in `src/hooks/` and `src/core/runner.rs`.
 - [ ] Evaluate alternatives to `fxhash` chain via `scraper` (or vendor a minimal HTML extractor without the dep).
 - [ ] Run clippy with `-W clippy::pedantic` once to scope what's there; cherry-pick the high-signal ones into the default-warn set.
-- [ ] **Wire `cargo deny check` and `scripts/build-release.sh --verify` into CI.** `.github/` is gitignored on this fork (the workflow file lives outside the repo). Two new CI jobs are drafted in `docs/quality/CI_JOBS_PROPOSED.md` — paste into the real workflow when convenient.
+- [ ] **Wire `cargo deny check` and `scripts/build-release.sh --verify` into CI.** `.github/workflows/` is tracked (release binaries). Two new CI jobs are drafted in `docs/quality/CI_JOBS_PROPOSED.md` — paste into `ci.yml` when that workflow is restored.

@@ -7,16 +7,20 @@ sidebar:
 
 # Installation
 
-contextcrawler is a single-maintainer downstream fork. **There are no
-pre-built binaries and no published crate** — you build it from source
-with a Rust toolchain. Installation is always through Cargo, never by
-copying a binary into a directory by hand.
+contextcrawler is a single-maintainer downstream fork. **Tagged GitHub
+releases publish pre-built binaries** (Windows `x86_64-pc-windows-msvc`,
+Linux `x86_64-unknown-linux-gnu`, macOS `aarch64-apple-darwin`) with
+SHA-256 checksums. There is still no crates.io package — a source
+install uses Cargo. Prefer a checksummed release binary or
+`cargo install --path .` over copying an unsigned file around by hand.
 
 ## Requirements
 
 - Rust toolchain via [`rustup`](https://rustup.rs), stable channel, **1.80
   or newer** (older toolchains fail to compile).
-- A Unix shell for full hook support (macOS / Linux, or WSL on Windows).
+- A Unix shell for Claude Code / Cursor / Gemini full hook support
+  (macOS / Linux, or WSL on Windows). GitHub Copilot CLI hooks run
+  natively on Windows PowerShell.
 
 ## Check before installing
 

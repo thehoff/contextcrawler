@@ -338,7 +338,7 @@ contextcrawler supports the following LLM agents through hook integrations:
 |-------|-----------|-----------|---------------------|
 | Claude Code | Shell hook | `PreToolUse` in `settings.json` | Yes (`updatedInput`) |
 | GitHub Copilot (VS Code) | Rust binary | `contextcrawler hook copilot` reads JSON | Yes (`updatedInput`) |
-| GitHub Copilot CLI | Rust binary | `contextcrawler hook copilot` reads JSON | No (deny + suggestion) |
+| GitHub Copilot CLI | Rust binary | `contextcrawler hook copilot` reads JSON (`bash` on Unix, `powershell` on Windows) | No (deny + suggestion) |
 | Cursor | Shell hook | `preToolUse` hook | Yes (`updated_input`) |
 | Gemini CLI | Rust binary | `contextcrawler hook gemini` reads JSON | Yes (`hookSpecificOutput`) |
 | Cline/Roo Code | Rules file | Prompt-level guidance | N/A (prompt) |
