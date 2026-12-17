@@ -12,10 +12,10 @@ use crate::hooks::constants::{
 };
 
 use super::constants::{
-    BEFORE_TOOL_KEY, CLAUDE_DIR, CLAUDE_HOOK_COMMAND, CODEX_DIR, CURSOR_HOOK_COMMAND,
-    GEMINI_HOOK_FILE, HERMES_DIR, HERMES_PLUGINS_SUBDIR, HERMES_PLUGIN_INIT_FILE,
-    HERMES_PLUGIN_MANIFEST_FILE, HERMES_PLUGIN_NAME, HOOKS_JSON, HOOKS_SUBDIR,
-    LEGACY_CURSOR_HOOK_COMMAND, OMP_AGENT_SUBDIR, OMP_DIR, OMP_EXTENSIONS_SUBDIR,
+    BEFORE_TOOL_KEY, CLAUDE_DIR, CLAUDE_HOOK_COMMAND, CODEX_DIR, COPILOT_DIR, COPILOT_HOOK_FILE,
+    CURSOR_HOOK_COMMAND, GEMINI_HOOK_FILE, HERMES_DIR, HERMES_PLUGINS_SUBDIR,
+    HERMES_PLUGIN_INIT_FILE, HERMES_PLUGIN_MANIFEST_FILE, HERMES_PLUGIN_NAME, HOOKS_JSON,
+    HOOKS_SUBDIR, LEGACY_CURSOR_HOOK_COMMAND, OMP_AGENT_SUBDIR, OMP_DIR, OMP_EXTENSIONS_SUBDIR,
     OMP_EXTENSION_FILE, OMP_FRAGMENTS_SUBDIR, OMP_FRAGMENT_FILE, OMP_RULES_FILE, PI_AGENT_SUBDIR,
     PI_DIR, PI_EXTENSIONS_SUBDIR, PI_EXTENSION_FILE, PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE,
     SETTINGS_JSON,
@@ -3224,8 +3224,8 @@ fn resolve_home_subdir(subdir: &str) -> Result<PathBuf> {
 
 /// Opt-in escape hatch for an env-var config root that resolves outside
 /// `$HOME`. Off by default — production must never silently follow a
-/// poisoned `RTK_CLAUDE_DIR` / `CODEX_HOME` / `HERMES_HOME` (e.g. from a
-/// project `.env`) to a write/delete root outside the user's home.
+/// poisoned `RTK_CLAUDE_DIR` / `CODEX_HOME` / `HERMES_HOME` / `COPILOT_HOME`
+/// (e.g. from a project `.env`) to a write/delete root outside the user's home.
 const ALLOW_NONHOME_ROOT_ENV: &str = "CONTEXTCRAWLER_ALLOW_NONHOME_ROOT";
 
 /// Cache for the opt-in flag. The env var is read EXACTLY ONCE, on first use
@@ -3254,6 +3254,7 @@ fn root_escapes_home(root: &Path, home: &Path) -> bool {
 /// A poisoned env var must not redirect file writes/deletes outside the
 /// user's home. If the resolved root escapes `$HOME` we bail — unless the
 /// caller has explicitly opted in via `CONTEXTCRAWLER_ALLOW_NONHOME_ROOT`.
+/// The same check covers `$CODEX_HOME`, `$HERMES_HOME`, and `$COPILOT_HOME`.
 fn validate_env_root(root: PathBuf, env_name: &str) -> Result<PathBuf> {
     if nonhome_root_allowed() {
         return Ok(root);
@@ -3319,6 +3320,47 @@ fn resolve_codex_dir_from(
     home_dir
         .map(|home| home.join(CODEX_DIR))
         .context("Cannot determine Codex config directory. Set $CODEX_HOME or $HOME.")
+}
+
+fn resolve_copilot_dir() -> Result<PathBuf> {
+    resolve_copilot_dir_from(
+        std::env::var_os("COPILOT_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+        nonhome_root_allowed(),
+    )
+}
+
+fn resolve_copilot_dir_from(
+    copilot_home: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+    allow_nonhome: bool,
+) -> Result<PathBuf> {
+    if let Some(path) = copilot_home.filter(|path| !path.as_os_str().is_empty()) {
+        // Same fail-closed rule as `$CODEX_HOME` / `$HERMES_HOME`: a poisoned
+        // `$COPILOT_HOME` must not redirect hook writes outside `$HOME`.
+        if !allow_nonhome {
+            if let Some(home) = home_dir.as_deref() {
+                if root_escapes_home(&path, home) {
+                    anyhow::bail!(
+                        "$COPILOT_HOME resolves outside $HOME: {}\n\
+                         Refusing to use a config root outside your home directory. \
+                         If this is intentional, set {}=1.",
+                        path.display(),
+                        ALLOW_NONHOME_ROOT_ENV
+                    );
+                }
+            }
+        }
+        return Ok(path);
+    }
+
+    home_dir
+        .map(|home| home.join(COPILOT_DIR))
+        .context(if cfg!(windows) {
+            "Cannot determine Copilot config directory. Set %COPILOT_HOME% or %USERPROFILE%."
+        } else {
+            "Cannot determine Copilot config directory. Set $COPILOT_HOME or $HOME."
+        })
 }
 
 fn resolve_hermes_home() -> Result<PathBuf> {
@@ -4197,9 +4239,12 @@ fn remove_cursor_hook_from_json(root: &mut serde_json::Value) -> bool {
 }
 
 /// Show current ContextCrawler configuration
-pub fn show_config(codex: bool) -> Result<()> {
+pub fn show_config(codex: bool, copilot: bool) -> Result<()> {
     if codex {
         return show_codex_config();
+    }
+    if copilot {
+        return show_copilot_config();
     }
 
     show_claude_config()
@@ -4437,6 +4482,8 @@ fn show_claude_config() -> Result<()> {
         println!("[--] Cursor: home dir not found");
     }
 
+    print_copilot_status_lines();
+
     println!("\nUsage:");
     println!("  contextcrawler init        # Full injection into local CLAUDE.md");
     println!("  contextcrawler init -g     # Hook + CONTEXTCRAWLER.md + @CONTEXTCRAWLER.md + settings.json (recommended)");
@@ -4449,7 +4496,75 @@ fn show_claude_config() -> Result<()> {
     println!("  contextcrawler init -g --codex   # Configure $CODEX_HOME/AGENTS.md + $CODEX_HOME/CONTEXTCRAWLER.md (or ~/.codex/)");
     println!("  contextcrawler init -g --opencode      # OpenCode plugin only");
     println!("  contextcrawler init -g --agent cursor  # Install Cursor Agent hooks");
+    println!("  contextcrawler init --copilot    # Project-scoped GitHub Copilot (.github/hooks/)");
+    println!("  contextcrawler init -g --copilot # User-level Copilot CLI (~/.copilot/hooks/ or $COPILOT_HOME/hooks/)");
+    println!("  contextcrawler init --show --copilot  # Copilot hook status only");
 
+    Ok(())
+}
+
+fn copilot_hook_is_ours(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .is_some_and(|c| c.contains("contextcrawler hook copilot"))
+}
+
+fn print_copilot_hook_line(label: &str, path: &Path) {
+    if path.exists() {
+        if copilot_hook_is_ours(path) {
+            println!("[ok] {label}: {}", path.display());
+        } else {
+            println!(
+                "[warn] {label}: exists but is not a ContextCrawler hook ({})",
+                path.display()
+            );
+        }
+    } else {
+        println!("[--] {label}: not found");
+    }
+}
+
+fn print_copilot_status_lines() {
+    let project_hook = PathBuf::from(".github")
+        .join(HOOKS_SUBDIR)
+        .join(COPILOT_HOOK_FILE);
+    print_copilot_hook_line("Copilot project hook", &project_hook);
+
+    let instructions = PathBuf::from(".github").join("copilot-instructions.md");
+    if instructions.exists() {
+        let content = fs::read_to_string(&instructions).unwrap_or_default();
+        if contains_ctxcrl_block(&content) {
+            println!(
+                "[ok] Copilot instructions: {} (ContextCrawler block present)",
+                instructions.display()
+            );
+        } else {
+            println!(
+                "[--] Copilot instructions: {} (no ContextCrawler block)",
+                instructions.display()
+            );
+        }
+    } else {
+        println!("[--] Copilot instructions: not found");
+    }
+
+    match resolve_copilot_dir() {
+        Ok(dir) => {
+            let global_hook = dir.join(HOOKS_SUBDIR).join(COPILOT_HOOK_FILE);
+            print_copilot_hook_line("Copilot user-level hook", &global_hook);
+        }
+        Err(_) => println!("[--] Copilot user-level hook: home dir not found"),
+    }
+}
+
+fn show_copilot_config() -> Result<()> {
+    println!("ContextCrawler Configuration (GitHub Copilot):\n");
+    print_copilot_status_lines();
+    println!("\nUsage:");
+    println!("  contextcrawler init --copilot         # Project-scoped (.github/hooks/ + copilot-instructions.md)");
+    println!("  contextcrawler init -g --copilot      # User-level Copilot CLI (~/.copilot/hooks/ or $COPILOT_HOME/hooks/)");
+    println!("  contextcrawler init --copilot --uninstall");
+    println!("  contextcrawler init -g --copilot --uninstall");
     Ok(())
 }
 
@@ -4881,17 +4996,36 @@ fn uninstall_gemini(ctx: InitContext) -> Result<Vec<String>> {
 
 // ── Copilot integration ─────────────────────────────────────
 
-// The `command` value MUST be `contextcrawler hook copilot`, not the
-// upstream `rtk hook copilot` — users have only `contextcrawler` on
-// PATH, and Copilot will silently fail to invoke a non-existent `rtk`.
+// Copilot CLI rejects hook files that omit top-level `"version": 1`.
+// PascalCase `PreToolUse` is the VS Code Copilot Chat / Claude-compat event
+// (snake_case payload, `updatedInput`). camelCase `preToolUse` is the Copilot
+// CLI event (`toolName` / `toolArgs`). Both bash and powershell command
+// fields are required so native Windows Copilot CLI actually invokes us;
+// `command` is the cross-platform fallback the cloud agent honours.
+// The `command` / `bash` / `powershell` value MUST be
+// `contextcrawler hook copilot`, not the upstream `rtk hook copilot` —
+// users have only `contextcrawler` on PATH.
 const COPILOT_HOOK_JSON: &str = r#"{
+  "version": 1,
   "hooks": {
     "PreToolUse": [
       {
         "type": "command",
         "command": "contextcrawler hook copilot",
+        "bash": "contextcrawler hook copilot",
+        "powershell": "contextcrawler hook copilot",
         "cwd": ".",
-        "timeout": 5
+        "timeoutSec": 5
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "command": "contextcrawler hook copilot",
+        "bash": "contextcrawler hook copilot",
+        "powershell": "contextcrawler hook copilot",
+        "cwd": ".",
+        "timeoutSec": 5
       }
     ]
   }
@@ -4928,21 +5062,30 @@ contextcrawler proxy <cmd>       # Run raw (no filtering) but track usage
 <!-- /ctxcrl-instructions -->
 "#;
 
-/// Entry point for `contextcrawler init --copilot`.
+/// Entry point for `contextcrawler init --copilot` / `init -g --copilot`.
 ///
-/// Installs in the current working directory's `.github/` subdirectory.
-pub fn run_copilot(ctx: InitContext) -> Result<()> {
-    run_copilot_at(Path::new("."), ctx)
+/// Project-scoped (`--copilot`): `.github/hooks/` + `copilot-instructions.md`
+/// in the current working directory.
+/// User-level (`-g --copilot`): `$COPILOT_HOME/hooks/` or `~/.copilot/hooks/`
+/// (`%USERPROFILE%\.copilot\hooks\` on Windows).
+pub fn run_copilot(global: bool, ctx: InitContext) -> Result<()> {
+    if global {
+        let copilot_dir = resolve_copilot_dir()?;
+        run_copilot_global_at(&copilot_dir, ctx)
+    } else {
+        run_copilot_at(Path::new("."), ctx)
+    }
 }
 
-/// Same as [`run_copilot`] but operates relative to an explicit base path.
+/// Same as project-scoped [`run_copilot`] but operates relative to an explicit
+/// base path.
 ///
 /// Used by tests to avoid mutating process-global `cwd` (which is racy under
 /// `cargo test`'s default parallel execution).
 fn run_copilot_at(base: &Path, ctx: InitContext) -> Result<()> {
     let InitContext { dry_run, .. } = ctx;
     let github_dir = base.join(".github");
-    let hooks_dir = github_dir.join("hooks");
+    let hooks_dir = github_dir.join(HOOKS_SUBDIR);
 
     if !dry_run {
         fs::create_dir_all(&hooks_dir)
@@ -4962,7 +5105,7 @@ fn run_copilot_at(base: &Path, ctx: InitContext) -> Result<()> {
     )?;
 
     // 2. Write hook config (only reached if the upsert above succeeded).
-    let hook_path = hooks_dir.join("rtk-rewrite.json");
+    let hook_path = hooks_dir.join(COPILOT_HOOK_FILE);
     write_if_changed(&hook_path, COPILOT_HOOK_JSON, "Copilot hook config", ctx)?;
 
     if dry_run {
@@ -4973,9 +5116,124 @@ fn run_copilot_at(base: &Path, ctx: InitContext) -> Result<()> {
         println!("  Instructions:   {}", instructions_path.display());
         println!("\n  Works with VS Code Copilot Chat (transparent rewrite)");
         println!("  and Copilot CLI (deny-with-suggestion).");
+        println!("  For a user-level Copilot CLI hook (all repos), run:");
+        println!("    contextcrawler init -g --copilot");
         println!("\n  Restart your IDE or Copilot CLI session to activate.\n");
     }
 
+    Ok(())
+}
+
+/// User-level Copilot CLI install: `$COPILOT_HOME/hooks/` or `~/.copilot/hooks/`.
+///
+/// Does not touch project-scoped `.github/copilot-instructions.md` — that file
+/// is VS Code Copilot Chat guidance and stays a project artifact.
+fn run_copilot_global_at(copilot_dir: &Path, ctx: InitContext) -> Result<()> {
+    let InitContext { dry_run, .. } = ctx;
+    let hooks_dir = copilot_dir.join(HOOKS_SUBDIR);
+
+    if !dry_run {
+        fs::create_dir_all(&hooks_dir)
+            .with_context(|| format!("Failed to create {} directory", hooks_dir.display()))?;
+    }
+
+    let hook_path = hooks_dir.join(COPILOT_HOOK_FILE);
+    write_if_changed(&hook_path, COPILOT_HOOK_JSON, "Copilot hook config", ctx)?;
+
+    if dry_run {
+        print_dry_run_footer();
+    } else {
+        println!("\nGitHub Copilot CLI integration installed (user-level).\n");
+        println!("  Hook config:    {}", hook_path.display());
+        println!("\n  Copilot CLI reads user-level hooks from ~/.copilot/hooks/");
+        println!("  (%USERPROFILE%\\.copilot\\hooks\\ on Windows, or $COPILOT_HOME/hooks/).");
+        println!("  VS Code Copilot Chat still uses project-scoped");
+        println!("    contextcrawler init --copilot");
+        println!("  which writes .github/hooks/ and .github/copilot-instructions.md.");
+        println!("\n  Restart Copilot CLI to activate.\n");
+    }
+
+    Ok(())
+}
+
+/// Remove the ContextCrawler Copilot hook. Project-scoped also strips the
+/// marked block from `.github/copilot-instructions.md`.
+pub fn uninstall_copilot(global: bool, ctx: InitContext) -> Result<()> {
+    if global {
+        let copilot_dir = resolve_copilot_dir()?;
+        uninstall_copilot_global_at(&copilot_dir, ctx)
+    } else {
+        uninstall_copilot_project_at(Path::new("."), ctx)
+    }
+}
+
+fn uninstall_copilot_project_at(base: &Path, ctx: InitContext) -> Result<()> {
+    let InitContext { dry_run, .. } = ctx;
+    let github_dir = base.join(".github");
+    let hook_path = github_dir.join(HOOKS_SUBDIR).join(COPILOT_HOOK_FILE);
+    let instructions_path = github_dir.join("copilot-instructions.md");
+    let mut removed = Vec::new();
+
+    if hook_path.exists() {
+        if dry_run {
+            println!("[dry-run] would remove {}", hook_path.display());
+        } else {
+            fs::remove_file(&hook_path).with_context(|| {
+                format!("Failed to remove Copilot hook {}", hook_path.display())
+            })?;
+        }
+        removed.push(hook_path.display().to_string());
+    }
+
+    if instructions_path.exists() {
+        if let Some(label) =
+            strip_ctxcrl_block_from_file(&instructions_path, "Copilot instructions", ctx)?
+        {
+            removed.push(label);
+        }
+    }
+
+    if dry_run {
+        print_dry_run_footer();
+    } else if removed.is_empty() {
+        println!("No project-scoped Copilot integration found.");
+    } else {
+        println!("Removed project-scoped Copilot integration:");
+        for item in removed {
+            println!("  {item}");
+        }
+    }
+    Ok(())
+}
+
+fn uninstall_copilot_global_at(copilot_dir: &Path, ctx: InitContext) -> Result<()> {
+    let InitContext { dry_run, .. } = ctx;
+    let hook_path = copilot_dir.join(HOOKS_SUBDIR).join(COPILOT_HOOK_FILE);
+
+    if !hook_path.exists() {
+        if dry_run {
+            println!(
+                "[dry-run] no user-level Copilot hook at {}",
+                hook_path.display()
+            );
+            print_dry_run_footer();
+        } else {
+            println!(
+                "No user-level Copilot hook found at {}.",
+                hook_path.display()
+            );
+        }
+        return Ok(());
+    }
+
+    if dry_run {
+        println!("[dry-run] would remove {}", hook_path.display());
+        print_dry_run_footer();
+    } else {
+        fs::remove_file(&hook_path)
+            .with_context(|| format!("Failed to remove Copilot hook {}", hook_path.display()))?;
+        println!("Removed user-level Copilot hook: {}", hook_path.display());
+    }
     Ok(())
 }
 
@@ -8345,6 +8603,158 @@ mod tests {
             "Hook config must not be written when the upsert aborts: {}",
             hook_path.display()
         );
+    }
+
+    #[test]
+    fn test_copilot_hook_json_schema_accepted_by_copilot_cli() {
+        // Copilot CLI rejects hook files that omit top-level `"version": 1`
+        // and native Windows needs an explicit `powershell` command field.
+        let v: serde_json::Value =
+            serde_json::from_str(COPILOT_HOOK_JSON).expect("COPILOT_HOOK_JSON must be valid JSON");
+        assert_eq!(v["version"], 1, "Copilot CLI requires version: 1");
+        for event in ["PreToolUse", "preToolUse"] {
+            let hooks = v["hooks"][event]
+                .as_array()
+                .unwrap_or_else(|| panic!("missing hooks.{event}"));
+            assert_eq!(hooks.len(), 1, "{event} must have one command hook");
+            let entry = &hooks[0];
+            assert_eq!(entry["type"], "command");
+            assert_eq!(entry["command"], "contextcrawler hook copilot");
+            assert_eq!(entry["bash"], "contextcrawler hook copilot");
+            assert_eq!(entry["powershell"], "contextcrawler hook copilot");
+            assert_eq!(entry["timeoutSec"], 5);
+            assert!(
+                entry.get("timeout").is_none(),
+                "{event} must use timeoutSec, not the Copilot-CLI-ignored timeout key"
+            );
+        }
+    }
+
+    #[test]
+    fn test_copilot_init_writes_versioned_hook_config() {
+        let temp = private_tempdir();
+        run_copilot_at(temp.path(), InitContext::default()).unwrap();
+        let hook_path = temp
+            .path()
+            .join(".github")
+            .join(HOOKS_SUBDIR)
+            .join(COPILOT_HOOK_FILE);
+        let content = fs::read_to_string(&hook_path).expect("project hook must be written");
+        let v: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(
+            v["hooks"]["preToolUse"][0]["powershell"],
+            "contextcrawler hook copilot"
+        );
+        assert_eq!(
+            v["hooks"]["PreToolUse"][0]["bash"],
+            "contextcrawler hook copilot"
+        );
+    }
+
+    #[test]
+    fn test_copilot_global_init_writes_user_level_hook_not_project() {
+        let temp = private_tempdir();
+        let copilot_home = temp.path().join(".copilot");
+        run_copilot_global_at(&copilot_home, InitContext::default()).unwrap();
+
+        let hook = copilot_home.join(HOOKS_SUBDIR).join(COPILOT_HOOK_FILE);
+        assert!(hook.exists(), "user-level hook must be written");
+        assert!(
+            !temp.path().join(".github").exists(),
+            "global Copilot init must not write project-scoped .github/"
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&hook).unwrap()).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(
+            v["hooks"]["preToolUse"][0]["powershell"],
+            "contextcrawler hook copilot"
+        );
+    }
+
+    #[test]
+    fn test_copilot_global_init_dry_run_no_write() {
+        let temp = private_tempdir();
+        let copilot_home = temp.path().join(".copilot");
+        let ctx = InitContext {
+            dry_run: true,
+            ..InitContext::default()
+        };
+        run_copilot_global_at(&copilot_home, ctx).unwrap();
+        assert!(!copilot_home.exists(), "dry-run must not create ~/.copilot");
+    }
+
+    #[test]
+    fn test_copilot_project_uninstall_removes_hook_and_preserves_user_instructions() {
+        let temp = private_tempdir();
+        let github_dir = temp.path().join(".github");
+        fs::create_dir_all(&github_dir).unwrap();
+        let instructions_path = github_dir.join("copilot-instructions.md");
+        fs::write(&instructions_path, "# Mine\n\nAlways use pnpm.\n").unwrap();
+
+        run_copilot_at(temp.path(), InitContext::default()).unwrap();
+        uninstall_copilot_project_at(temp.path(), InitContext::default()).unwrap();
+
+        let hook_path = github_dir.join(HOOKS_SUBDIR).join(COPILOT_HOOK_FILE);
+        assert!(!hook_path.exists(), "project hook must be removed");
+        let leftover = fs::read_to_string(&instructions_path).unwrap();
+        assert!(
+            leftover.contains("Always use pnpm."),
+            "user Copilot instructions must survive uninstall"
+        );
+        assert!(
+            !leftover.contains(CTXCRL_BLOCK_START),
+            "CTXCRL block must be stripped on uninstall"
+        );
+    }
+
+    #[test]
+    fn test_copilot_global_uninstall_removes_only_our_hook() {
+        let temp = private_tempdir();
+        let copilot_home = temp.path().join(".copilot");
+        let hooks_dir = copilot_home.join(HOOKS_SUBDIR);
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let other = hooks_dir.join("user-audit.json");
+        fs::write(&other, "{\"version\":1}\n").unwrap();
+
+        run_copilot_global_at(&copilot_home, InitContext::default()).unwrap();
+        uninstall_copilot_global_at(&copilot_home, InitContext::default()).unwrap();
+
+        assert!(
+            !hooks_dir.join(COPILOT_HOOK_FILE).exists(),
+            "our hook must be removed"
+        );
+        assert!(other.exists(), "unrelated user hook files must be kept");
+    }
+
+    #[test]
+    fn test_resolve_copilot_dir_prefers_copilot_home_and_ignores_empty_value() {
+        let home_dir = PathBuf::from("/tmp/home");
+        let copilot_home = home_dir.join("custom-copilot-home");
+
+        let preferred =
+            resolve_copilot_dir_from(Some(copilot_home.clone()), Some(home_dir.clone()), false)
+                .unwrap();
+        let empty_falls_back =
+            resolve_copilot_dir_from(Some(PathBuf::new()), Some(home_dir.clone()), false).unwrap();
+        let missing_falls_back =
+            resolve_copilot_dir_from(None, Some(home_dir.clone()), false).unwrap();
+
+        assert_eq!(preferred, copilot_home);
+        assert_eq!(empty_falls_back, home_dir.join(".copilot"));
+        assert_eq!(missing_falls_back, home_dir.join(".copilot"));
+    }
+
+    #[test]
+    fn test_resolve_copilot_dir_rejects_path_outside_home() {
+        let escapes = PathBuf::from("/etc/copilot-fake");
+        let home = PathBuf::from("/Users/test");
+        let result = resolve_copilot_dir_from(Some(escapes.clone()), Some(home.clone()), false);
+        assert!(result.is_err(), "escaping COPILOT_HOME must be rejected");
+
+        let allowed = resolve_copilot_dir_from(Some(escapes.clone()), Some(home), true).unwrap();
+        assert_eq!(allowed, escapes);
     }
 
     #[test]

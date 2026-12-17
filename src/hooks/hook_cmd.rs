@@ -122,8 +122,10 @@ pub fn run_copilot() -> Result<()> {
 
 fn detect_format(v: &Value) -> HookFormat {
     // VS Code Copilot Chat / Claude Code: legacy snake_case keys.
+    // PascalCase Copilot CLI `PreToolUse` uses the same shape and maps both
+    // `bash` and `powershell` to Claude's `tool_name: "Bash"`.
     if let Some(tool_name) = v.get("tool_name").and_then(|t| t.as_str()) {
-        if matches!(tool_name, "runTerminalCommand" | "Bash" | "bash") {
+        if is_shell_tool(tool_name) {
             if let Some(cmd) = v
                 .pointer("/tool_input/command")
                 .and_then(|c| c.as_str())
@@ -139,7 +141,7 @@ fn detect_format(v: &Value) -> HookFormat {
 
     // Claude Code newer schema: `tool` + `input.command` (#2493).
     if let Some(tool_name) = v.get("tool").and_then(|t| t.as_str()) {
-        if matches!(tool_name, "runTerminalCommand" | "Bash" | "bash") {
+        if is_shell_tool(tool_name) {
             if let Some(cmd) = v
                 .pointer("/input/command")
                 .and_then(|c| c.as_str())
@@ -153,27 +155,44 @@ fn detect_format(v: &Value) -> HookFormat {
         return HookFormat::PassThrough;
     }
 
-    // Copilot CLI: camelCase keys, toolArgs is a JSON-encoded string
+    // Copilot CLI: camelCase keys. Unix uses toolName "bash"; native Windows
+    // uses "powershell" (rtk-ai/rtk#3178). `toolArgs` is usually a JSON-encoded
+    // string; some hosts pass an object.
     if let Some(tool_name) = v.get("toolName").and_then(|t| t.as_str()) {
-        if tool_name == "bash" {
-            if let Some(tool_args_str) = v.get("toolArgs").and_then(|t| t.as_str()) {
-                if let Ok(tool_args) = serde_json::from_str::<Value>(tool_args_str) {
-                    if let Some(cmd) = tool_args
-                        .get("command")
-                        .and_then(|c| c.as_str())
-                        .filter(|c| !c.is_empty())
-                    {
-                        return HookFormat::CopilotCli {
-                            command: cmd.to_string(),
-                        };
-                    }
-                }
+        if is_shell_tool(tool_name) {
+            if let Some(cmd) = copilot_cli_command(v) {
+                return HookFormat::CopilotCli { command: cmd };
             }
         }
         return HookFormat::PassThrough;
     }
 
     HookFormat::PassThrough
+}
+
+/// Pull the shell command out of a Copilot CLI `toolArgs` value.
+///
+/// Live Windows payloads look like
+/// `toolArgs: "{\"command\":\"git status\",\"description\":\"...\"}"`.
+/// Object-shaped `toolArgs` (`{"command":"..."}`) is accepted too so a host
+/// that skips the extra stringify still rewrites.
+fn copilot_cli_command(v: &Value) -> Option<String> {
+    let tool_args = v.get("toolArgs")?;
+    if let Some(s) = tool_args.as_str() {
+        serde_json::from_str::<Value>(s)
+            .ok()
+            .as_ref()
+            .and_then(command_from_args_value)
+    } else {
+        command_from_args_value(tool_args)
+    }
+}
+
+fn command_from_args_value(args: &Value) -> Option<String> {
+    args.get("command")
+        .and_then(|c| c.as_str())
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
 }
 
 fn get_rewritten(cmd: &str) -> Option<String> {
@@ -687,9 +706,15 @@ impl ClaudeInputKey {
 }
 
 /// Tool identifiers that denote a shell-command invocation (the only ones we
-/// gate). Mirrors the `detect_format` allowlist.
-fn is_bash_tool(tool: &str) -> bool {
-    matches!(tool, "runTerminalCommand" | "Bash" | "bash")
+/// gate). Shared by `detect_format` and the Claude PreToolUse path.
+///
+/// Copilot CLI on Unix sends `bash`; on native Windows it sends `powershell`.
+/// PascalCase / VS Code payloads map both of those to Claude's `Bash`.
+fn is_shell_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "runTerminalCommand" | "Bash" | "bash" | "PowerShell" | "powershell" | "pwsh" | "Pwsh"
+    )
 }
 
 /// Outcome of resolving which schema/command a Claude PreToolUse payload
@@ -792,7 +817,7 @@ fn resolve_claude_command(v: &Value) -> ClaudeCmdResolution {
     // rather than pass it through ungated; only a clean no-command payload
     // stays the lenient Ignore.
     if let Some(t) = tool {
-        if !is_bash_tool(t) {
+        if !is_shell_tool(t) {
             if any_command {
                 return ClaudeCmdResolution::Deny(
                     "contextcrawler: non-shell tool carries a command field; denying \
@@ -1612,8 +1637,13 @@ mod tests {
     }
 
     fn copilot_cli_input(cmd: &str) -> Value {
-        let args = serde_json::to_string(&json!({ "command": cmd })).unwrap();
-        json!({ "toolName": "bash", "toolArgs": args })
+        copilot_cli_input_named("bash", cmd)
+    }
+
+    fn copilot_cli_input_named(tool: &str, cmd: &str) -> Value {
+        let args =
+            serde_json::to_string(&json!({ "command": cmd, "description": "test" })).unwrap();
+        json!({ "toolName": tool, "toolArgs": args })
     }
 
     /// The no-rewrite-Ask path emits a clear, operator-visible log line so a
@@ -1659,6 +1689,49 @@ mod tests {
         assert!(matches!(
             detect_format(&copilot_cli_input("git status")),
             HookFormat::CopilotCli { .. }
+        ));
+    }
+
+    #[test]
+    fn test_detect_copilot_cli_powershell() {
+        // Live Windows Copilot CLI payload (rtk-ai/rtk#3178): toolName is
+        // "powershell", toolArgs is a JSON string with a `command` field.
+        match detect_format(&copilot_cli_input_named("powershell", "git status")) {
+            HookFormat::CopilotCli { command } => assert_eq!(command, "git status"),
+            _ => panic!("Windows Copilot CLI powershell payload must be CopilotCli"),
+        }
+    }
+
+    #[test]
+    fn test_detect_copilot_cli_pwsh() {
+        match detect_format(&copilot_cli_input_named("pwsh", "cargo test")) {
+            HookFormat::CopilotCli { command } => assert_eq!(command, "cargo test"),
+            _ => panic!("pwsh toolName must be CopilotCli"),
+        }
+    }
+
+    #[test]
+    fn test_detect_copilot_cli_powershell_object_tool_args() {
+        // Some hosts skip the extra stringify and pass toolArgs as an object.
+        let v = json!({
+            "toolName": "powershell",
+            "toolArgs": { "command": "git status --short", "description": "status" }
+        });
+        match detect_format(&v) {
+            HookFormat::CopilotCli { command } => assert_eq!(command, "git status --short"),
+            _ => panic!("object-shaped powershell toolArgs must be CopilotCli"),
+        }
+    }
+
+    #[test]
+    fn test_detect_vscode_powershell() {
+        assert!(matches!(
+            detect_format(&vscode_input("powershell", "git status")),
+            HookFormat::VsCode { .. }
+        ));
+        assert!(matches!(
+            detect_format(&vscode_input("PowerShell", "git status")),
+            HookFormat::VsCode { .. }
         ));
     }
 

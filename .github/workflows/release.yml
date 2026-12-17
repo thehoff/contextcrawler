@@ -1,0 +1,123 @@
+# Publish tagged release binaries.
+#
+# Triggered by a `v*` tag push (and optional `workflow_dispatch` for a dry
+# build). Matches the CI conventions last tracked in this repo:
+# actions/checkout@v4, dtolnay/rust-toolchain@stable, Swatinem/rust-cache@v2,
+# `cargo test --all` / `cargo clippy --all-targets`.
+#
+# Least privilege: build jobs are contents:read; only `publish` writes the
+# GitHub Release, using GITHUB_TOKEN.
+
+name: Release binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package (Windows zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $bin = "target/${{ matrix.target }}/release/contextcrawler.exe"
+          if (-not (Test-Path $bin)) { throw "missing $bin" }
+          Compress-Archive -Path $bin -DestinationPath "dist/contextcrawler-${{ matrix.target }}.zip" -Force
+
+      - name: Package (Unix tarball)
+        if: matrix.archive == 'tar.gz'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          bin="target/${{ matrix.target }}/release/contextcrawler"
+          test -f "$bin"
+          tar -C "target/${{ matrix.target }}/release" -czf \
+            "dist/contextcrawler-${{ matrix.target }}.tar.gz" contextcrawler
+
+      - name: SHA-256 checksums
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import pathlib
+
+          dist = pathlib.Path("dist")
+          lines = []
+          for path in sorted(p for p in dist.iterdir() if p.is_file()):
+              if path.name.endswith(".sha256") or path.name == "SHA256SUMS":
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              record = f"{digest}  {path.name}"
+              lines.append(record)
+              (path.parent / f"{path.name}.sha256").write_text(record + "\n")
+          (dist / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: contextcrawler-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -la dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

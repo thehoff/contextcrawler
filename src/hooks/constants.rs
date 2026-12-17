@@ -28,6 +28,12 @@ pub const OPENCODE_PLUGIN_FILE: &str = "rtk.ts";
 
 pub const CURSOR_DIR: &str = ".cursor";
 pub const CODEX_DIR: &str = ".codex";
+/// GitHub Copilot CLI user-level config root (`~/.copilot`, or `%USERPROFILE%\.copilot`
+/// on Windows). Overridden by `$COPILOT_HOME` when that is set.
+pub const COPILOT_DIR: &str = ".copilot";
+/// Filename Copilot CLI / VS Code load from `hooks/*.json` (any name works;
+/// keep this stable so init/uninstall find the file they wrote).
+pub const COPILOT_HOOK_FILE: &str = "rtk-rewrite.json";
 pub const GEMINI_DIR: &str = ".gemini";
 pub const HERMES_DIR: &str = ".hermes";
 pub const HERMES_PLUGINS_SUBDIR: &str = "plugins";

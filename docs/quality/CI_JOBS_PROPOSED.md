@@ -1,8 +1,9 @@
 # Proposed CI jobs
 
-These two jobs are not yet wired into `.github/workflows/ci.yml` because
-`.github/` is gitignored on this fork. Paste into the workflow when the
-CI plumbing path is decided.
+These two jobs are not yet wired into `.github/workflows/ci.yml`.
+`.github/workflows/` is tracked (release binaries live there);
+other `.github/` paths stay gitignored. Paste into `ci.yml` when
+that workflow is restored.
 
 ## release-build — block path leaks before release
 

@@ -5,6 +5,20 @@ from [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Native Windows GitHub Copilot CLI hook support: `contextcrawler hook copilot`
+  matches `toolName: "powershell"` (and `pwsh`) on the camelCase Copilot CLI
+  payload, and `init -g --copilot` writes user-level hooks to
+  `~/.copilot/hooks/` (`%USERPROFILE%\.copilot\hooks\` on Windows, or
+  `$COPILOT_HOME/hooks/`). Project-scoped `init --copilot` is unchanged.
+- Tagged releases publish Windows, Linux, and macOS binaries via
+  `.github/workflows/release.yml`.
+
+### Fixed
+- Copilot hook JSON is schema `version: 1` with `bash` / `powershell` /
+  `timeoutSec` fields. Copilot CLI rejected the previous file (no
+  `version`, Unix-only `command`, `timeout` instead of `timeoutSec`).
+
 ## [0.5.1] — 2026-10-11
 
 Patch on 0.5.0. Observe, the OMP installer, and the gate fixes below.

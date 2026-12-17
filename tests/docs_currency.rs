@@ -19,8 +19,8 @@ fn repo_root() -> PathBuf {
 
 /// `version = "0.4.9"` from the `[package]` table → `("0", "4")`.
 fn cargo_major_minor() -> (String, String) {
-    let manifest = fs::read_to_string(repo_root().join("Cargo.toml"))
-        .expect("Cargo.toml must be readable");
+    let manifest =
+        fs::read_to_string(repo_root().join("Cargo.toml")).expect("Cargo.toml must be readable");
 
     let line = manifest
         .lines()
@@ -80,6 +80,39 @@ fn roadmap_current_line_matches_cargo_version() {
          This test exists because that heading said v0.1.x for nine releases. \
          Do not silence it by loosening the assertion — the whole point is that \
          it fires at the release that forgets, not nine releases later.\n"
+    );
+}
+
+#[test]
+fn readme_and_release_workflow_agree_binaries_ship_on_tags() {
+    // CTX-014: README used to say there are no pre-built binaries. Tagged
+    // releases now publish them via `.github/workflows/release.yml`. Keep
+    // the doc and the workflow in lockstep.
+    let readme = fs::read_to_string(repo_root().join("README.md")).expect("README.md");
+    assert!(
+        !readme.contains("There are no\npre-built binaries"),
+        "README.md still claims there are no pre-built binaries.\n\
+         Tagged releases publish them; update the Install section, not this test."
+    );
+    assert!(
+        readme.contains("Tagged releases publish binaries"),
+        "README.md Install section must say tagged releases publish binaries"
+    );
+
+    let workflow = repo_root().join(".github/workflows/release.yml");
+    assert!(
+        workflow.is_file(),
+        "expected {} — the README claim is pinned to this workflow",
+        workflow.display()
+    );
+    let yaml = fs::read_to_string(&workflow).expect("release.yml");
+    assert!(
+        yaml.contains("x86_64-pc-windows-msvc"),
+        "release.yml must build the Windows MSVC target the README advertises"
+    );
+    assert!(
+        yaml.contains("contents: write"),
+        "release.yml must request contents: write to publish the GitHub Release"
     );
 }
 

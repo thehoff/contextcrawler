@@ -91,11 +91,18 @@ never the command's exit code). Full surface, signatures, and examples:
 
 ## Install
 
-Requires a Rust toolchain (`rustup`, stable, 1.80+). **There are no
-pre-built binaries** (single-maintainer fork); you build from source.
-Installation is always through Cargo, never by copying a binary around.
+Requires a Rust toolchain (`rustup`, stable, 1.80+) for a source build.
+**Tagged releases publish binaries** (Windows `x86_64-pc-windows-msvc`,
+Linux `x86_64-unknown-linux-gnu`, macOS `aarch64-apple-darwin`) on the
+[releases page](https://github.com/thehoff/contextcrawler/releases), each
+with a SHA-256 checksum. Source install through Cargo is still the
+default; there is no crates.io package.
 
 ```sh
+# From a tagged GitHub Release (Windows example):
+# download contextcrawler-x86_64-pc-windows-msvc.zip, unzip, put
+# contextcrawler.exe on your PATH.
+
 # From a clone (recommended, read the diff first):
 git clone https://github.com/thehoff/contextcrawler.git
 cd contextcrawler && git checkout v0.5.1

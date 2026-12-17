@@ -67,9 +67,34 @@ Restart Cursor. The hook uses `preToolUse` with Cursor's `updated_input` format.
 
 ### VS Code Copilot Chat
 
+Project-scoped hook + `copilot-instructions.md` (transparent rewrite via
+`updatedInput`):
+
+```bash
+contextcrawler init --copilot
+```
+
+### GitHub Copilot CLI
+
+Same binary hook (`contextcrawler hook copilot`). Copilot CLI cannot
+apply `updatedInput`, so a rewrite is a deny-with-suggestion.
+
+User-level (all repos; `%USERPROFILE%\.copilot\hooks\` on Windows,
+`~/.copilot/hooks/` on macOS/Linux, or `$COPILOT_HOME/hooks/`):
+
 ```bash
 contextcrawler init --global --copilot
 ```
+
+Project-scoped (`.github/hooks/`, also used by VS Code Copilot Chat):
+
+```bash
+contextcrawler init --copilot
+```
+
+The hook JSON is Copilot CLI schema version 1, with both `bash` and
+`powershell` command fields so native Windows Copilot CLI actually
+invokes the hook. Verify with `contextcrawler init --show --copilot`.
 
 ### Gemini CLI
 
@@ -155,13 +180,21 @@ Rules file integrations (Cline, Windsurf, Codex, Kilo Code, Antigravity, Pi) rel
 
 ## Windows support
 
-The shell hook (`rtk-rewrite.sh`) requires a Unix shell. On native Windows:
+The Claude Code / Cursor shell hook (`rtk-rewrite.sh`) requires a Unix shell. On native Windows:
 
 - `contextcrawler init -g` automatically falls back to **CLAUDE.md injection mode** (prompt-level instructions)
 - Filters work normally (`contextcrawler cargo test`, `contextcrawler git status`)
-- Auto-rewrite does not work — the AI assistant is instructed to use contextcrawler but commands are not intercepted
+- Auto-rewrite does not work for those agents — the AI assistant is instructed to use contextcrawler but commands are not intercepted
 
-For full hook support on Windows, use [WSL](https://learn.microsoft.com/en-us/windows/wsl/install). Inside WSL, all agents with shell hook integration (Claude Code, Cursor, Gemini) work identically to Linux.
+**GitHub Copilot CLI is the exception:** `contextcrawler init -g --copilot`
+writes a user-level hook that Copilot CLI runs through PowerShell. The
+hook binary understands Windows `toolName: "powershell"` payloads. Put
+the Windows release binary (or a `cargo install`) on `PATH`, restart
+Copilot CLI, and commands are intercepted the same way as on Unix.
+
+For Claude Code / Cursor / Gemini full hook support on Windows, use
+[WSL](https://learn.microsoft.com/en-us/windows/wsl/install). Inside WSL,
+those agents work identically to Linux.
 
 ## Graceful degradation
 

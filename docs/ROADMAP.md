@@ -97,8 +97,8 @@ these when one is mature, not all at once.
 
 - [ ] **Land the proposed CI jobs.** `docs/quality/CI_JOBS_PROPOSED.md`
       drafts `release-build` (path-leak gate) and `deny` (cargo deny
-      check). Wire into `.github/workflows/ci.yml` when the gitignore
-      situation is sorted out.
+      check). Wire into `.github/workflows/ci.yml` when that workflow
+      is restored. `.github/workflows/` is tracked (release binaries).
 - [ ] **Commit signing default on.** Existing GHSAs already reference
       unsigned commits; new work signs going forward. Document the
       flow in RELEASING.md once the SSH-agent setup is stable.

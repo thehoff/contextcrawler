@@ -30,6 +30,8 @@ LLM agent integration layer that installs, validates, and executes command-rewri
 | Cline | `contextcrawler init --agent cline` | `.clinerules` | -- |
 | Codex | `contextcrawler init --codex` | CONTEXTCRAWLER.md in `$CODEX_HOME` or `~/.codex` | AGENTS.md |
 | Cursor | `contextcrawler init -g --agent cursor` | Cursor hook | hooks.json |
+| Copilot (project) | `contextcrawler init --copilot` | `.github/hooks/rtk-rewrite.json`, copilot-instructions.md | -- |
+| Copilot (user-level) | `contextcrawler init -g --copilot` | `$COPILOT_HOME/hooks/` or `~/.copilot/hooks/` | -- |
 | Hermes | `contextcrawler init --agent hermes` | Python plugin in `~/.hermes/plugins/rtk-rewrite/` | `config.yaml` `plugins.enabled` |
 
 

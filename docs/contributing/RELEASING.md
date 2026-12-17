@@ -127,10 +127,20 @@ If you previously force-amended the v0.1.6 tag and the develop branch:
 add `--force-with-lease` to develop. Use `--force` (not lease) only on
 the tag.
 
-## 6. Cut the GitHub release — **[review + gh]**
+## 6. Cut the GitHub release — **[workflow + review]**
+
+Pushing the `v*` tag starts [`.github/workflows/release.yml`](../../.github/workflows/release.yml).
+That job builds Windows (`x86_64-pc-windows-msvc`), Linux
+(`x86_64-unknown-linux-gnu`), and macOS (`aarch64-apple-darwin`)
+release binaries, packages each as a zip/tarball plus a SHA-256
+checksum, and publishes them to the GitHub Release for that tag
+(`contents: write`, `GITHUB_TOKEN`).
+
+Wait for the workflow to finish, then replace the generated notes with
+the CHANGELOG section if they are thin:
 
 ```sh
-gh release create v0.1.6 \
+gh release edit v0.1.6 \
     -R thehoff/contextcrawler \
     -t "v0.1.6 — <summary>" \
     --notes-file <(awk '/^## \[0\.1\.6\]/,/^## \[0\.1\.[0-9]*\] — /' CHANGELOG.md \
@@ -139,7 +149,12 @@ gh release create v0.1.6 \
 
 The `awk` extracts the v0.1.6 section from CHANGELOG.md, the trailing
 `sed '$d'` drops the line that starts the next section. Verify the
-release page reads cleanly before publishing.
+release page reads cleanly and that each archive has a matching
+`.sha256` file.
+
+If you need to rebuild artifacts without tagging again, run the
+workflow via `workflow_dispatch` (build only; it publishes only on a
+`v*` tag push).
 
 ## 7. Local install — **[script]**
 
